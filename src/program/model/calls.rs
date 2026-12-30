@@ -270,6 +270,8 @@ pub struct TableEventMeta {
     /// The program route carries a dispatch condition: the subscriber may be
     /// unbound, or bound as several instances that each run (`Manual`).
     pub conditional: bool,
+    /// ENG-1262: one of those conditions is the binding by hand (`EventSubscriberInstance = Manual`).
+    pub by_hand: bool,
     /// The situations the subscriber exits on first thing that the raising
     /// site does not decide (`if Rec.IsTemporary() then exit;` on a record
     /// whose temp state the caller decides, `if not RunTrigger then exit;`

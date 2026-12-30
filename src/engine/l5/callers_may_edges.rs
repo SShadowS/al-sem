@@ -1,6 +1,7 @@
 //! The edges of the callers' context walk that only MAY run what they lead to: the subscriber of a
 //! table event that leaves at once for a temporary record or without `RunTrigger`, where the raising
-//! operation does not settle that, and a platform event that a filter text only may raise.
+//! operation does not settle that, a platform event that a filter text only may raise, and (down only)
+//! a subscriber that is bound by hand.
 //!
 //! What is found over such an edge blocks a `no` and is no witness: with nothing else the answer is
 //! `unknown`. Up the callers the path carries [`MAY_RUN`]; for the writes before a call
@@ -10,6 +11,7 @@ use super::*;
 use crate::engine::l5::op_classification::is_db_write;
 use crate::engine::l5::pending_writes::Pending;
 use crate::program::body::features::{FlowExpr, FlowFact, PAnchor, PCFNNode, PTempState};
+use crate::program::body::node_util::strip_quotes;
 use crate::program::impact_graph::sited::{Site, condition_mask};
 use crate::program::model::workspace::{
     CALL_RESULT_OP_SUFFIX, FIELD_REF_OP_SUFFIX, ModelRecordOperation, PAGE_SAVE_OP_SUFFIX,
@@ -22,12 +24,45 @@ pub(super) const MAY_RUN: u8 = 64;
 /// In the place of a table: a write with no table to name (`CodeCone::unnamed_write_of`).
 pub(super) const UNNAMED: &str = "";
 
+/// Whether `call`, which leads into a page, is `Page.Run` or `Page.RunModal` with a page and either no
+/// record or a `stored` one. Any other call is not judged, so `false`.
+fn runs_page_on_stored(call: &PCallSite, stored: impl Fn(&PTempState) -> bool) -> bool {
+    let on_page = match &call.callee {
+        PCallee::ObjectRun { object_kind, .. } => object_kind == "Page",
+        PCallee::Member { receiver, .. } => receiver.eq_fold_identifier("page"),
+        _ => false,
+    };
+    on_page
+        && call.platform_firm()
+        && match call.argument_texts.len() {
+            0 => false,
+            1 => true,
+            _ => call.source_temp_state_for(1).is_some_and(stored),
+        }
+}
+
+/// Whether the record that the subscriber `sub` takes as `Rec` can be a stored one: its table is known and
+/// not `TableType = Temporary`. The word `temporary` at a `var` parameter says nothing of what it is handed.
+fn takes_stored(sub: &ModelRoutine) -> bool {
+    let mut rec = (sub.record_variables.iter())
+        .filter(|v| v.is_parameter && v.name.eq_fold_identifier("rec"))
+        .peekable();
+    rec.peek().is_some()
+        && rec.all(|v| v.table_id.is_some() && v.temp_state_known_value() != Some(true))
+}
+
 /// Whether `st` only may raise its platform event. A page's event follows a trigger of the page, and
 /// is as sure as that one.
 pub(super) fn may_raise(g: &SitedGraph, st: &Site) -> bool {
     st.via() == "platformEvent"
         && st.conditions & condition_mask(["mayRaise"]) != 0
         && page_routine_name(g, st.to).is_none()
+}
+
+/// ENG-1262: whether `st` is an event's way to code that needs `BindSubscription` first. Never sure, also
+/// right behind one: the codeunit itself, or whoever else holds it, may have unbound it.
+pub(super) fn bound_by_hand(st: &Site) -> bool {
+    st.conditions & condition_mask(["manualBinding"]) != 0
 }
 
 /// The call of `r` that makes the call-result operation `o`.
@@ -71,7 +106,104 @@ impl Visitor<'_, '_> {
         let st = &self.cx.g.sites()[site as usize];
         may_raise(self.cx.g, st)
             || self.may_exit_at(st, from.guard)
-            || st.via() == "eventFlow" && self.may_always_exit(st)
+            || st.via() == "eventFlow" && self.may_leave_first(st)
+    }
+
+    /// ENG-1281: whether the subscriber that the event step `st` runs may leave first thing: whatever
+    /// raised the event, or for what some raise of an event that code declares, or of a page's, hands
+    /// it. The raise of a table's event is read where it happens ([`Self::may_exit_at`]).
+    pub(super) fn may_leave_first(&self, st: &Site) -> bool {
+        let g = self.cx.g;
+        let publishers = self.ix.rows_of(g, st.from);
+        let subscribers = self.ix.rows_of(g, st.to);
+        let handed = |p: &&ModelRoutine| {
+            let leaves = |s: &&ModelRoutine| self.leaves_for_handed(p, s, self.cx.only_physical);
+            subscribers.iter().any(leaves)
+        };
+        self.may_always_exit(st)
+            || publishers.iter().any(handed)
+            || page_routine_name(g, st.from).is_some()
+                && subscribers.iter().any(|s| {
+                    s.table_event_exits.may_leave().0
+                        && !(takes_stored(s) && self.page_is_on_stored(st.from))
+                })
+    }
+
+    /// Whether the page whose event `publisher` is surely shows stored records: every copy of it is
+    /// known and has no `SourceTableTemporary`, and every way into it that the graph has is a call
+    /// that [`Self::opens_on_stored`]. Any other way (a page variable, which may have been given a
+    /// record; an action, a part, a lookup page, a page chosen at run time) is not judged, so `false`.
+    fn page_is_on_stored(&self, publisher: NodeIx) -> bool {
+        let g = self.cx.g;
+        let Some(Key::Routine(id)) = g.nodes.get(publisher as usize) else {
+            return false;
+        };
+        let Some(page) = g.node_of(&Key::Object(id.object.clone())) else {
+            return false;
+        };
+        let copies = self.page_copies(page);
+        let temporary = |o: &&ModelObject| o.source_table_temporary == Some(true);
+        let mut into = (g.sites_into(publisher).iter()).chain(g.sites_into(page));
+        !copies.is_empty()
+            && !copies.iter().any(temporary)
+            && into.all(|&s| {
+                let st = &g.sites()[s as usize];
+                st.from == page || self.opens_on_stored(st)
+            })
+    }
+
+    /// Whether `st` is `Page.Run` or `Page.RunModal` with a page and either no record or a stored one.
+    fn opens_on_stored(&self, st: &Site) -> bool {
+        let g = self.cx.g;
+        let Some(a) = st.anchor.filter(|_| st.conf != Conf::Open) else {
+            return false;
+        };
+        let unit = g.unit(a.unit);
+        let rows = self.ix.rows_of(g, st.from);
+        let stored = |r: &&ModelRoutine| {
+            let Some(BodySite::Call(call)) = body_site(r, unit, &a) else {
+                return false;
+            };
+            // Whoever runs the codeunit or opens the page decides what its implicit `Rec` is.
+            let own_rec = (call.argument_bindings.iter())
+                .filter(|b| b.parameter_index == 1)
+                .filter_map(|b| b.source_variable_name.as_deref())
+                .any(|n| {
+                    (r.record_variables.iter())
+                        .any(|v| v.is_implicit_rec && v.name.eq_fold_identifier(strip_quotes(n)))
+                });
+            runs_page_on_stored(call, |state| {
+                self.is_stored(r, Some(state))
+                    && match state.parameter_index {
+                        // One caller that hands over a stored record is not enough here.
+                        Some(i) => {
+                            Self::has_left_for(r, Some(state)) || (self.cx.only_physical)(&r.id, i)
+                        }
+                        None => !own_rec,
+                    }
+            })
+        };
+        !rows.is_empty() && rows.iter().all(stored)
+    }
+
+    /// Whether `sub` may leave first thing for what `publisher`, an event that code declares, hands it.
+    /// `stored`: whether that parameter of that routine is a stored record.
+    pub(super) fn leaves_for_handed(
+        &self,
+        publisher: &ModelRoutine,
+        sub: &ModelRoutine,
+        stored: &dyn Fn(&str, u32) -> bool,
+    ) -> bool {
+        // Nobody reads which `RunTrigger` such an event is raised with.
+        let (temporary, no_run_trigger, always) = sub.table_event_exits.may_leave();
+        let mut parameters = publisher.parameters.iter();
+        always
+            || no_run_trigger
+            || temporary
+                && !(takes_stored(sub)
+                    && parameters.any(|p| {
+                        event_param_names_match(&p.name, "rec") && stored(&publisher.id, p.index)
+                    }))
     }
 
     /// Whether the subscriber that the event step `st` runs may leave first thing whatever raised it.
@@ -150,21 +282,24 @@ impl Visitor<'_, '_> {
 
     /// Whether a record of `r` with the temp state `state` is surely a stored one.
     fn is_stored(&self, r: &ModelRoutine, state: Option<&PTempState>) -> bool {
-        if state.is_some_and(|t| t.kind == "unknown") {
-            return false;
-        }
-        // A subscriber that has left for a temporary `Rec` goes on with a stored one.
+        state.is_none_or(|t| t.kind != "unknown")
+            && (Self::has_left_for(r, state)
+                || Handed::of(state, &r.id, Some(self.cx.handed)) == Handed::Physical)
+    }
+
+    /// Whether `r`, a subscriber, has left for a temporary `Rec` and `state` is that record's: it goes on
+    /// with a stored one.
+    fn has_left_for(r: &ModelRoutine, state: Option<&PTempState>) -> bool {
         let has_left = match (r.table_event_exits).leaves_for(EntryExits::TEMPORARY_REC) {
             Leaves::Surely => true,
             // One that only may leave can go on with a temporary record.
             Leaves::Maybe | Leaves::No => false,
         };
-        let checked = has_left
+        has_left
             && state
                 .and_then(|t| t.parameter_index)
                 .and_then(|i| r.parameters.iter().find(|p| p.index == i))
-                .is_some_and(|p| p.name.eq_fold_identifier("rec"));
-        checked || Handed::of(state, &r.id, Some(self.cx.handed)) == Handed::Physical
+                .is_some_and(|p| p.name.eq_fold_identifier("rec"))
     }
 
     /// Whether `o`, an operation on a RecordRef or its field, works on a stored record: each `Open` of
@@ -408,14 +543,18 @@ impl Visitor<'_, '_> {
                         .map(|&x| &g.sites()[x as usize])
                         .filter(|x| x.guard & st.guard == 0)
                         .map(|x| {
-                            let may = self.may_exit_at(st, x.guard) || self.may_always_exit(x);
+                            let may = bound_by_hand(x)
+                                || self.may_exit_at(st, x.guard)
+                                || self.may_always_exit(x);
                             (x.to, may)
                         })
                         .collect()
                 } else {
-                    let may = st.via() == "eventFlow" && self.may_always_exit(st);
+                    let may = st.via() == "eventFlow" && self.may_leave_first(st);
                     // ENG-1243: some build runs another overload.
-                    vec![(st.to, may || may_raise(g, st) || g.is_by_build_call(s))]
+                    let by_build = g.is_by_build_call(s);
+                    let may = may || may_raise(g, st) || bound_by_hand(st) || by_build;
+                    vec![(st.to, may)]
                 };
                 let opened = &ix.model.calls.platform_sites;
                 for (to, may) in next {

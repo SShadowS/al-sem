@@ -1,6 +1,9 @@
 //! What an edge that only may run proves for the callers questions ([`super`]): each wrong `yes` beside
 //! the ones that must stay.
+use super::runs_page_on_stored;
 use crate::engine::l5::prove::{ProveJob, ProveRunResult};
+use crate::engine::l5::test_support::object_run_call_site;
+use crate::program::body::features::{PCallSite, PCallee};
 
 const PENDING: &str = "callers-have-pending-writes";
 const TRAPS: &str = "callers-intercept-errors";
@@ -1209,4 +1212,375 @@ fn a_subscriber_that_takes_a_copy_never_leaves_for_a_temporary_record() {
     let copy = (copy.iter()).map(|(r, q, body)| expect("yes", (*r, *q, body)));
     let by_var = (by_var.iter()).map(|(r, q, body)| expect("unknown", (*r, *q, body)));
     check(&copy.chain(by_var).collect::<Vec<_>>(), cu);
+}
+
+/// ENG-1281: a subscriber of an event that code declares leaves first thing for a temporary record. Its
+/// write is sure only where a stored one is handed over: beside the target in the same event, before the
+/// call, or above the target.
+///
+/// Discrimination, each alone: `!may_leave` out of `eval_pending` makes the `beside` rows `yes`;
+/// `leaves_for_handed` out of `may_leave_first` the `before` and `above` rows; `of` for `only_physical`
+/// there the row of two raises before the call.
+#[test]
+fn a_subscriber_that_leaves_for_the_record_its_event_hands_it_is_no_sure_write() {
+    let guard = "if Rec.IsTemporary() then exit;";
+    let write = "L.Insert();";
+    // `t`: how the event and its raiser declare the record.
+    let program = |t: &str, go: &str, one: &str, two: &str| {
+        let sub = |name: &str, body: &str| {
+            format!(
+                "[EventSubscriber(ObjectType::Codeunit, Codeunit::\"M C\", 'Sent', '', false, false)] local procedure {name}(var Rec: Record \"M Row\"; RunTrigger: Boolean) var L: Record \"M Log\"; begin {body} end;"
+            )
+        };
+        format!(
+            "[InternalEvent(false)] local procedure Sent(var Rec: Record \"M Row\"; RunTrigger: Boolean) begin end; local procedure Target() begin end; procedure Go() var Rows: Record \"M Row\" {t}; L: Record \"M Log\"; begin {go} end; {} {}",
+            sub("One", one),
+            sub("Two", two)
+        )
+    };
+    let temp = "temporary";
+    let leaves = format!("{guard} {write}");
+    let late = format!("{write} {guard} {write}");
+    let asks_trigger = format!("if not RunTrigger then exit; {write}");
+    let (raise, before) = ("Sent(Rows, true);", "Sent(Rows, true); Target();");
+    let above = "L.Insert(); Sent(Rows, true);";
+    let target = format!("{guard} Target();");
+    let cases = [
+        // Beside the target.
+        ("unknown", program(temp, raise, "Target();", &leaves)),
+        ("unknown", program("", raise, "Target();", &asks_trigger)),
+        ("yes", program("", raise, "Target();", &leaves)),
+        ("yes", program(temp, raise, "Target();", write)),
+        ("yes", program(temp, raise, "Target();", &late)),
+        // Before the call.
+        ("unknown", program(temp, before, "", &leaves)),
+        ("yes", program("", before, "", &leaves)),
+        ("yes", program(temp, before, "", write)),
+        ("yes", program(temp, before, write, &leaves)),
+        // Another raise with a stored record says nothing of this one; beside the target it is a way.
+        (
+            "unknown",
+            program(temp, before, "", &leaves)
+                + " procedure Also() var Kept: Record \"M Row\"; begin Sent(Kept, true); end;",
+        ),
+        (
+            "yes",
+            program(temp, raise, "Target();", &leaves)
+                + " procedure Also() var Kept: Record \"M Row\"; begin Sent(Kept, true); end;",
+        ),
+        // Above the target, which stands behind the guard.
+        ("unknown", program(temp, above, &target, "")),
+        ("yes", program("", above, &target, "")),
+        ("yes", program(temp, above, "Target();", "")),
+    ];
+    let cases = (cases.iter()).map(|(a, body)| (*a, "M C::Target", PENDING, body.as_str()));
+    check(&cases.collect::<Vec<_>>(), cu);
+}
+
+/// ENG-1281: what the answer gives as the reason that the write beside the target may not happen.
+/// Discrimination: with `sure` for `!sure` where the reason is picked, the first text is gone.
+#[test]
+fn the_reason_names_why_the_subscriber_beside_may_not_write() {
+    let program = |event: &str, t: &str| {
+        let sub = |name: &str, body: &str| {
+            format!(
+                "[EventSubscriber(ObjectType::Codeunit, Codeunit::\"M C\", 'Sent', '', false, false)] local procedure {name}(var Rec: Record \"M Row\") var L: Record \"M Log\"; begin {body} end;"
+            )
+        };
+        cu(&format!(
+            "{event} local procedure Sent(var Rec: Record \"M Row\") begin end; local procedure Target() begin end; procedure Go() var Rows: Record \"M Row\" {t}; begin Sent(Rows); end; {} {}",
+            sub("One", "Target();"),
+            sub("Two", "if Rec.IsTemporary() then exit; L.Insert();")
+        ))
+    };
+    let isolated = "[IntegrationEvent(false, false, true)]";
+    for (event, t, part) in [
+        (
+            "[InternalEvent(false)]",
+            "temporary",
+            "may write Table \"M Log\", unless it leaves at its start",
+        ),
+        (
+            isolated,
+            "",
+            "may write Table \"M Log\", unless it runs in a transaction of its own",
+        ),
+    ] {
+        let (answer, text) = ask(&program(event, t), "M C::Target", PENDING);
+        assert_eq!(answer, "unknown", "{text}");
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// ENG-1281: a record of a `TableType = Temporary` table is temporary though no variable says so.
+/// Discrimination: `takes_stored` always `true` makes both `unknown` rows `yes`.
+#[test]
+fn a_subscriber_that_leaves_for_a_record_of_a_temporary_table_is_no_sure_write() {
+    let program = |kind: &str, check: &str, one: &str, go: &str| {
+        let sub = |name: &str, body: &str| {
+            format!(
+                "[EventSubscriber(ObjectType::Codeunit, Codeunit::\"M C\", 'Sent', '', false, false)] local procedure {name}(var Rec: Record \"M Tray\") var L: Record \"M Log\"; begin {body} end;"
+            )
+        };
+        cu(&format!(
+            "[InternalEvent(false)] local procedure Sent(var Rec: Record \"M Tray\") begin end; local procedure Target() begin end; procedure Go() var Rows: Record \"M Tray\"; begin Sent(Rows); {go} end; {} {}",
+            sub("One", one),
+            sub("Two", &format!("{check} L.Insert();"))
+        )) + &format!("table 50120 \"M Tray\" {{ {kind} fields {{ field(1; K; Integer) {{ }} }} }}")
+    };
+    let (kind, leaves) = ("TableType = Temporary;", "if Rec.IsTemporary() then exit;");
+    let mut cases = Vec::new();
+    for (one, go) in [("Target();", ""), ("", "Target();")] {
+        cases.push(("unknown", program(kind, leaves, one, go)));
+        cases.push(("yes", program("", leaves, one, go)));
+        cases.push(("yes", program(kind, "", one, go)));
+    }
+    let cases = (cases.iter()).map(|(a, code)| (*a, "M C::Target", PENDING, code.as_str()));
+    check(&cases.collect::<Vec<_>>(), str::to_string);
+}
+
+/// ENG-1281: the other two questions read the same step: what catches an error, or runs without a user,
+/// above a subscriber that may leave is no sure one for what stands behind its check.
+/// Discrimination: `may_always_exit` for `may_leave_first` in `only_may_run` makes both `unknown` rows
+/// `yes`.
+#[test]
+fn a_target_behind_a_check_may_not_run_for_the_other_questions_either() {
+    let program = |t: &str| {
+        format!(
+            "[InternalEvent(false)] local procedure Sent(var Rec: Record \"M Row\") begin end; local procedure Target() begin end; [TryFunction] local procedure TryIt() var Rows: Record \"M Row\" {t}; begin Sent(Rows); end; procedure Go() var S: Integer; begin if TryIt() then; StartSession(S, Codeunit::\"M Job\"); end; internal procedure Night() var Rows: Record \"M Row\" {t}; begin Sent(Rows); end; [EventSubscriber(ObjectType::Codeunit, Codeunit::\"M C\", 'Sent', '', false, false)] local procedure One(var Rec: Record \"M Row\") begin if Rec.IsTemporary() then exit; Target(); end; }} codeunit 50111 \"M Job\" {{ trigger OnRun() var C: Codeunit \"M C\"; begin C.Night(); end;"
+        )
+    };
+    let (temp, stored) = (program("temporary"), program(""));
+    let cases = [TRAPS, NO_USER].map(|q| {
+        [("unknown", temp.as_str()), ("yes", stored.as_str())]
+            .map(|(a, body)| (a, "M C::Target", q, body))
+    });
+    check(&cases.concat(), cu);
+}
+
+/// ENG-1281 and ENG-1262 on one subscriber: its write is sure only when nothing has to bind its codeunit
+/// AND it surely doesn't leave for the record. Beside the target in the same event, and before the call.
+/// Discrimination, each alone: `!may_leave` out of `eval_pending` makes the fourth case beside the target
+/// `yes`, `!bound_by_hand` there the second.
+#[test]
+fn a_subscriber_bound_by_hand_that_may_leave_needs_both_settled() {
+    let guard = "if Rec.IsTemporary() then exit;";
+    let sub = |name: &str, body: &str| {
+        format!(
+            "[EventSubscriber(ObjectType::Codeunit, Codeunit::\"M C\", 'Sent', '', false, false)] local procedure {name}(var Rec: Record \"M Row\") var L: Record \"M Log\"; begin {body} end;"
+        )
+    };
+    // `how`: whether the writer's codeunit is bound by hand.
+    let program = |t: &str, how: &str, one: &str, go: &str| {
+        cu(&format!(
+            "[InternalEvent(false)] local procedure Sent(var Rec: Record \"M Row\") begin end; local procedure Target() begin end; procedure Go() var Rows: Record \"M Row\" {t}; begin Sent(Rows); {go} end; {}",
+            sub("One", one)
+        )) + &format!(
+            "codeunit 50111 \"M Hand\" {{ Access = Internal; {how} {} }}",
+            sub("Two", &format!("{guard} L.Insert();"))
+        )
+    };
+    let (temp, manual) = ("temporary", "EventSubscriberInstance = Manual;");
+    let both = |t: &str, how: &str| {
+        [("Target();", ""), ("", "Target();")].map(|(one, go)| program(t, how, one, go))
+    };
+    let cases = [
+        ("yes", both("", "")),
+        ("unknown", both("", manual)),
+        ("unknown", both(temp, manual)),
+        ("unknown", both(temp, "")),
+    ];
+    let cases = cases.map(|(a, two)| two.map(|code| (a, code)));
+    let cases = cases.concat();
+    let cases = (cases.iter()).map(|(a, code)| (*a, "M C::Target", PENDING, code.as_str()));
+    check(&cases.collect::<Vec<_>>(), str::to_string);
+}
+
+/// ENG-1281: only `Page.Run` and `Page.RunModal` are judged as a run of a page. Stated by hand: today no
+/// program has another call that leads into a page with an argument and surely runs what stands there.
+/// Discrimination: with `PCallee::Member { .. } => true` the calls on `P` and `CurrPage` count.
+#[test]
+fn only_a_run_of_the_page_itself_is_judged() {
+    let call = |receiver: &str, method: &str, args: usize| {
+        let mut c = object_run_call_site("c", "Page", None);
+        c.callee = PCallee::Member {
+            receiver: receiver.to_string(),
+            method: method.to_string(),
+        };
+        c.argument_texts = vec!["X".to_string(); args];
+        c
+    };
+    let judged = |c: &PCallSite| runs_page_on_stored(c, |_| true);
+    assert!(judged(&call("Page", "RunModal", 1)));
+    assert!(!judged(&call("Page", "RunModal", 0)));
+    assert!(!judged(&call("P", "SetRecord", 1)));
+    assert!(!judged(&call("CurrPage", "Update", 1)));
+}
+
+/// ENG-1281: the same for a page's event, whose subscriber asks the table's own `IsTemporary`: what that
+/// says is not read.
+/// Discrimination: without `may_leave_first` in `caller_facts` the first row is `yes`.
+#[test]
+fn a_page_events_subscriber_that_may_leave_is_no_sure_write() {
+    let program = |own: &str, body: &str| {
+        cu(&format!(
+            "procedure Go() begin Page.RunModal(Page::\"M Page\"); Target(); end; local procedure Target() begin end; [EventSubscriber(ObjectType::Page, Page::\"M Page\", 'OnOpenPageEvent', '', false, false)] local procedure OnOpen(var Rec: Record \"M Shelf\") var L: Record \"M Log\"; begin {body} end;"
+        )) + &format!(
+            "table 50120 \"M Shelf\" {{ fields {{ field(1; K; Integer) {{ }} }} {own} }} page 50123 \"M Page\" {{ SourceTable = \"M Shelf\"; layout {{ area(Content) {{ repeater(R) {{ field(K; Rec.K) {{ }} }} }} }} }}"
+        )
+    };
+    let own = "procedure IsTemporary(): Boolean begin exit(true); end;";
+    let leaves = "if Rec.IsTemporary() then exit; L.Insert();";
+    let plain = "procedure Go() begin Page.RunModal(Page::\"M Page\");";
+    let with = |t: &str| {
+        format!(
+            "procedure Go() var Rows: Record \"M Shelf\" {t}; begin Page.RunModal(Page::\"M Page\", Rows);"
+        )
+    };
+    let below = |go: &str| {
+        let open = go.replace("procedure Go()", "local procedure Open()");
+        format!("{open} end; procedure Go() begin Open();")
+    };
+    // `Go` opens the page with a record declared `t`; another caller hands `Open` a stored one.
+    let handed = |t: &str| {
+        format!(
+            "local procedure Open(var Rows: Record \"M Shelf\") begin Page.RunModal(Page::\"M Page\", Rows); end; procedure Also() var Kept: Record \"M Shelf\"; begin Open(Kept); end; procedure Go() var Mine: Record \"M Shelf\" {t}; begin Open(Mine);"
+        )
+    };
+    let fields = "\"M Shelf\" { fields";
+    let kind = "\"M Shelf\" { TableType = Temporary; fields";
+    let manual = "Internal; EventSubscriberInstance = Manual;";
+    let on = |body: &str, from: &str, to: &str| {
+        let code = program("", body);
+        assert_eq!(code.matches(from).count(), 1, "{from}");
+        code.replace(from, to)
+    };
+    let cases = [
+        ("unknown", program(own, leaves)),
+        ("yes", program(own, "L.Insert();")),
+        ("yes", program("", leaves)),
+        // The page's own record: a temporary source table, or a temporary record handed to it.
+        (
+            "unknown",
+            on(
+                leaves,
+                "SourceTable",
+                "SourceTableTemporary = true; SourceTable",
+            ),
+        ),
+        (
+            "yes",
+            on(
+                "L.Insert();",
+                "SourceTable",
+                "SourceTableTemporary = true; SourceTable",
+            ),
+        ),
+        ("unknown", on(leaves, plain, &with("temporary"))),
+        ("yes", on(leaves, plain, &with(""))),
+        ("yes", on("L.Insert();", plain, &with("temporary"))),
+        // Opened by a procedure below.
+        ("unknown", on(leaves, plain, &below(&with("temporary")))),
+        ("yes", on(leaves, plain, &below(&with("")))),
+        // Opened by a procedure that two callers hand a record.
+        ("unknown", on(leaves, plain, &handed("temporary"))),
+        ("yes", on(leaves, plain, &handed(""))),
+        ("yes", on("L.Insert();", plain, &handed("temporary"))),
+        // The table itself is a temporary one; the page is run without and with a record.
+        ("unknown", on(leaves, fields, kind)),
+        ("yes", on("L.Insert();", fields, kind)),
+        (
+            "unknown",
+            on(leaves, fields, kind).replace(plain, &with("")),
+        ),
+        // ENG-1262: bound by hand, on a page's event.
+        ("unknown", on("L.Insert();", "Internal;", manual)),
+        ("unknown", on(leaves, "Internal;", manual)),
+    ];
+    // Ways to open the page that nobody has judged: a page variable, alone and given a record; another
+    // page's action or part; a lookup page; a page chosen at run time; a run elsewhere on a temporary
+    // record. Each is `yes` for a subscriber that asks nothing.
+    let variable = |calls: &str| {
+        format!(
+            "procedure Go() var Rows: Record \"M Shelf\"; P: Page \"M Page\"; begin {calls} P.RunModal();"
+        )
+    };
+    let table = "table 50121 \"M Bin\" { fields { field(1; K; Integer) { } } }";
+    let host = |inner: &str| {
+        format!(
+            "{table} page 50124 \"M Host\" {{ PageType = Card; SourceTable = \"M Bin\"; {inner} }} page 50123"
+        )
+    };
+    let other = |code: &str| format!("codeunit 50125 \"M Other\" {{ {code} }} page 50123");
+    let openings = [
+        (plain, variable("")),
+        (plain, variable("P.SetTableView(Rows);")),
+        (plain, variable("P.SetRecord(Rows);")),
+        (
+            "page 50123",
+            host("actions { area(Processing) { action(Show) { RunObject = page \"M Page\"; } } }"),
+        ),
+        (
+            "page 50123",
+            host("layout { area(Content) { part(Lines; \"M Page\") { } } }"),
+        ),
+        (
+            "page 50123",
+            "table 50121 \"M Bin\" { LookupPageId = \"M Page\"; fields { field(1; K; Integer) { } } } page 50124 \"M Host\" { SourceTable = \"M Bin\"; layout { area(Content) { field(K; Rec.K) { } } } } page 50123".to_string(),
+        ),
+        (
+            "page 50123",
+            other("procedure Open(Which: Integer) begin Page.Run(Which); end;"),
+        ),
+        (
+            "page 50123",
+            other(
+                "procedure Open() var Rows: Record \"M Shelf\" temporary; begin Page.Run(Page::\"M Page\", Rows); end;",
+            ),
+        ),
+        // The implicit `Rec` of a codeunit and of a page: whoever runs that one decides.
+        (
+            "page 50123",
+            other(
+                "TableNo = \"M Shelf\"; trigger OnRun() begin Page.RunModal(Page::\"M Page\", Rec); end;",
+            ),
+        ),
+        (
+            "page 50123",
+            "page 50124 \"M Host\" { SourceTable = \"M Shelf\"; trigger OnOpenPage() begin Page.RunModal(Page::\"M Page\", Rec); end; } page 50123"
+                .to_string(),
+        ),
+    ];
+    let unjudged = openings.iter().flat_map(|(from, to)| {
+        [
+            ("unknown", on(leaves, from, to)),
+            ("yes", on("L.Insert();", from, to)),
+        ]
+    });
+    // The page is in no loaded app, only an extension of it: nobody knows its source table.
+    let page = program("", leaves);
+    let unknown_page = page[..page.find("page 50123").expect("the page")]
+        .replace("M Page", "Gone Page")
+        + "pageextension 50124 \"M More\" extends \"Gone Page\" { }";
+    // A second run that is judged takes nothing away.
+    let judged = other("procedure Open() begin Page.Run(Page::\"M Page\"); end;");
+    // A run elsewhere by a table event's subscriber, on its own `Rec`: a stored one once it has left for
+    // a temporary one.
+    let by_subscriber = |check: &str| {
+        other(&format!(
+            "[EventSubscriber(ObjectType::Table, Database::\"M Shelf\", 'OnAfterInsertEvent', '', false, false)] local procedure Show(var Rec: Record \"M Shelf\"; RunTrigger: Boolean) begin {check} Page.RunModal(Page::\"M Page\", Rec); end;"
+        ))
+    };
+    let guarded = by_subscriber("if Rec.IsTemporary() then exit;");
+    let cases: Vec<_> = (cases.into_iter())
+        .chain(unjudged)
+        .chain([("unknown", unknown_page)])
+        .chain([
+            ("yes", on(leaves, "page 50123", &guarded)),
+            ("unknown", on(leaves, "page 50123", &by_subscriber(""))),
+        ])
+        .chain([("yes", on(leaves, "page 50123", &judged))])
+        .collect();
+    let cases = (cases.iter()).map(|(a, code)| (*a, "M C::Target", PENDING, code.as_str()));
+    check(&cases.collect::<Vec<_>>(), str::to_string);
 }

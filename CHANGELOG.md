@@ -226,6 +226,14 @@ line says so where it was not asked, or where it answered right.
   such as `Find(What: Text)`, and code calls the method (`C.Find('-')`). Business Central may run its own method there, but
   al-sem counts the table's procedure, and what it calls, as run. The same goes for a `Reset()` that the table declares
   only inside an `#if`. 3.1.0 does the same (ENG-1242).
+- `callers-have-pending-writes` reads a check such as `if Shelf.IsTemporary() then exit` only in an event subscriber, and
+  only on a parameter called `Rec`. With another name, or in a procedure that is called, it says `yes` also when every
+  record handed over is temporary, though nothing is written then. `writes-table` doesn't have this fault (ENG-1290).
+- `alsem policy check`: a rule on `capability.resource.http.method`, such as one that forbids `Post`, doesn't see the
+  method of a request sent with `HttpClient.Send`. al-sem knows that call only as `Send`, so the rule passes also when the
+  request is a POST. To catch these calls too, let the rule name `Send` as well (ENG-1292).
+- `writes-table` says `yes` for a write in a subscriber whose codeunit is bound by hand
+  (`EventSubscriberInstance = Manual`), also where no code binds it (ENG-563).
 - When code writes a single row (`Insert`, `Modify`, `Delete`, `Rename`), `callers-have-pending-writes` can say `yes` in
   code that runs before Business Central opens that write: a subscriber of the `OnBefore…` event, the table's own
   trigger, a table extension's `OnBefore…` or `On…` trigger (such as `OnBeforeModify` and `OnModify`), and what these
@@ -285,6 +293,10 @@ line says so where it was not asked, or where it answered right.
 - A table's or a page's procedure declares `Rec` or `xRec` inside an `#if`, so in some builds only, as a temporary
   record or one of another table. In the other builds the name means the object's own record, but `prove` takes it for
   the declared one everywhere and says `no` for the object's table (ENG-1307).
+- A procedure of a report extension declares a stored record with the name of a temporary data item, or of a temporary
+  `protected` variable, of the base report, and al-sem doesn't read that declaration, because the procedure has its
+  `var` section and its `begin` in the arms of an `#if`, or one `#if` inside another in its `var` section. `prove` takes
+  the name for the base report's record and says `no` for the table (ENG-1307).
 - In a table or on a page a variable, parameter or return value `xRec` is no record but a `RecordRef`. `prove` takes it
   for the object's own record before the change, so it can say `no` for the table that `xRec.Insert()` writes
   (ENG-1307).
@@ -407,7 +419,9 @@ line says so where it was not asked, or where it answered right.
 - A page with `SourceTableTemporary = true` calls a procedure of its table on its own record (`Rec.Fill()`), and `Fill`
   writes that record. Only the temporary copy changes, but `prove` said that the page writes the table. It says `no`
   now, also in an extension of the page, and `digest`, `explain`, `impact` and `query effects` no longer count that
-  write. d1 no longer reports a loop over such a call. 3.1.0 said `yes` too.
+  write. 3.1.0 said `yes` too.
+- A d1 finding whose named operations were all on such a temporary record goes, also where its loop does other database
+  work (ENG-1310).
 - What `Fill` writes elsewhere still counts: through a parameter without `var` (that is a stored copy, also of a
   temporary record), through a stored record of its own, in the table's `OnInsert`, or in a subscriber to its events. So
   does a write on a page that is temporary in only some builds.
@@ -475,6 +489,53 @@ line says so where it was not asked, or where it answered right.
 - **What to do:** nothing in your code or settings. A script that reads the answer to one of these questions can
   now get `no` or `unknown` where it got `yes`, or `yes` where it got `no`; the exit code is the same.
 - d44, `diff` and `policy check` still count such code (known limits, above).
+
+### Fixed (ENG-1281: a wrong `yes` for a subscriber that may leave before it writes)
+
+- `alsem prove … callers-have-pending-writes`, and the same line in `explain`, said `yes` when the only open write was in
+  an event subscriber that may leave at its start, with `if Rec.IsTemporary() then exit` or `if not RunTrigger then exit`.
+  They now say `unknown` where that write isn't sure:
+  - an event that your code declares, when some raise of it that al-sem sees hands over a temporary record or one that
+    nobody can tell. When the asked routine runs from another subscriber of the same event, one raise with a stored record
+    is enough for `yes`. A check of `RunTrigger` always gives `unknown` here, because al-sem doesn't read which value the
+    event is raised with. 3.1.0 has this fault too;
+  - a page's event such as `OnOpenPageEvent`, where 3.1.0 said `no`. The answer stays `yes` when al-sem knows the page,
+    neither the page nor its table is a temporary one, and every way it sees into the page is `Page.Run` or
+    `Page.RunModal` with no record or with a stored one. A page variable, an action, a page part, a lookup page, a test
+    page, a page chosen at run time, or a run with the own `Rec` of a codeunit or page gives `unknown`: al-sem doesn't
+    work out which record the subscriber gets there;
+  - a table with `TableType = Temporary`, or with its own procedure `IsTemporary`, for both kinds of event;
+  - a table that al-sem doesn't know, for both kinds of event.
+- `callers-intercept-errors` and `callers-may-run-noninteractive` change in the same way: when the asked routine stands
+  behind such a check, they say `unknown` instead of `yes`.
+- A subscriber without such a check counts as before.
+- Where the answer stays the same, the result can list more reasons under `blockedBy` and count more evidence than
+  before, because the search no longer stops at such a write.
+- **Known limits:** the answer can still be a wrong `yes` when a page raises the event with its own record and was opened
+  with a temporary one (ENG-1152), and in the cases of ENG-1244 (listed under the known limits above).
+- **What to do:** nothing. A script that reads the answers can get `unknown` where it got `yes`.
+
+### Changed (ENG-1262: less work for the callers questions about open writes)
+
+- `alsem prove <routine> callers-have-pending-writes` and the callers part of `alsem explain` no longer search a
+  routine's calls again for each call before the place asked about, or every call of the program for each trigger that
+  an XMLport import runs. They work out only once per caller where it may run unknown code. No answer and no reason
+  changes.
+
+### Fixed (ENG-1262: a wrong `yes` for a write in a subscriber that nobody bound)
+
+- `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, counted what a subscriber
+  writes as surely written, even when its codeunit has `EventSubscriberInstance = Manual` and so runs only after
+  `BindSubscription`. Such a write alone no longer gives a `yes`, but for the limits below: when nothing else is written
+  before, the answer is now `unknown`, also where the codeunit is certainly bound. al-sem doesn't check the binding.
+- Where the answer stays the same, the result can list more reasons under `blockedBy` and count more evidence than
+  before, because the search no longer stops at such a write.
+- **Known limits (ENG-1311):** the answer is `unknown`, though `yes` would be right, where `BindSubscription` stands right
+  before, where another subscriber in the same codeunit runs, and where only one build has the property. When the asked
+  routine runs only from such a subscriber, the answer can still be `yes`, though nothing binds the codeunit.
+- **Known limits (ENG-1244):** the answer can also still be a wrong `yes` when a called procedure validates a field and a
+  subscriber of another field of that table writes the same table as the one bound by hand, or when it hands a temporary
+  record of that table to a procedure that writes it.
 
 ### Changed (ENG-1235: less work for each further callers question on a running server)
 

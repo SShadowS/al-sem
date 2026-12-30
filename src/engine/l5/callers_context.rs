@@ -339,6 +339,8 @@ pub struct CallersCx<'a> {
     /// ENG-1026: the record that a routine's callers hand its parameter. A caller outside the
     /// program is the walk's own blocker.
     pub(crate) handed: crate::engine::l5::pending_writes::PassedTo<'a>,
+    /// ENG-1281: whether each caller seen hands that parameter a stored record.
+    pub(crate) only_physical: &'a dyn Fn(&str, u32) -> bool,
     pub model: &'a Model,
     pub g: &'a SitedGraph,
     pub summaries: &'a HashMap<String, FullRoutineSummary>,
@@ -449,9 +451,8 @@ struct Index<'a> {
     /// The one routine display (output validation V3, §2.1, §2.2).
     names: &'a crate::engine::l5::routine_rollup::RoutineNames<'a>,
     model: &'a Model,
-    /// The model's resolved calls by caller row id, built on first use
-    /// (r3 H4: a pending write's own site deeper in a callee's cone).
-    calls_from: std::cell::OnceCell<HashMap<&'a str, Vec<&'a str>>>,
+    /// [`Self::calls_of`] by caller row id, built on first use.
+    calls_from: std::cell::OnceCell<HashMap<&'a str, Vec<(&'a str, &'a str)>>>,
     /// ENG-873: the subscribers a caller row's record operations run, by caller row id, built on
     /// first use.
     table_events_from: std::cell::OnceCell<HashMap<&'a str, Vec<RaisedEvent<'a>>>>,
@@ -514,6 +515,25 @@ impl<'a> Index<'a> {
         m
     }
 
+    /// The model's calls with one known target from the rows whose id is `from` (`#if` copies can
+    /// share one): each call's site or operation id and its target's id, in the model's order.
+    fn calls_of(&self, from: &str) -> &[(&'a str, &'a str)] {
+        let calls = self.calls_from.get_or_init(|| {
+            let mut m: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
+            for e in self.model.calls.kept_edges() {
+                match &e.target {
+                    CallTarget::One(to) => m
+                        .entry(e.from.as_str())
+                        .or_default()
+                        .push((e.callsite_id.as_str(), to)),
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
+                }
+            }
+            m
+        });
+        calls.get(from).map_or(&[], Vec::as_slice)
+    }
+
     /// r3 H4 (c06): where a callee's cone performs `op` on `table`: the
     /// nearest routine (breadth first over the resolved calls, `callee`
     /// itself first) whose own physical record operation it is, and that
@@ -531,19 +551,6 @@ impl<'a> Index<'a> {
         table: &str,
         op: &str,
     ) -> Option<(String, u32)> {
-        let calls = self.calls_from.get_or_init(|| {
-            let mut m: HashMap<&str, Vec<&str>> = HashMap::new();
-            // ENG-835: a routine whose calls the model does not keep (dependency code) has no
-            // entry, so this search stops there; the sited-graph search below covers it.
-            for e in self.model.calls.kept_edges() {
-                match &e.target {
-                    CallTarget::One(to) => m.entry(e.from.as_str()).or_default().push(to),
-                    // This search only finds a place to show; none found leaves the answer as it is.
-                    CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
-                }
-            }
-            m
-        });
         let start = self.by_id.get(callee)?;
         let mut seen: HashSet<&str> = HashSet::new();
         let mut queue: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
@@ -557,7 +564,10 @@ impl<'a> Index<'a> {
             {
                 return Some(site);
             }
-            for &to in calls.get(id).into_iter().flatten() {
+            // ENG-835: a routine whose calls the model does not keep (dependency code) has none
+            // here, so this search stops there; the sited-graph search below covers it. It only
+            // finds a place to show: none found leaves the answer as it is.
+            for &(_, to) in self.calls_of(id) {
                 if seen.len() >= DEEP_SITE_VISITS {
                     queue.clear();
                     break;
@@ -1553,6 +1563,9 @@ struct CallerFacts {
     open: Vec<(SiteIx, String, (String, u32))>,
     /// ENG-953: the statement sites that may write and leave it open, by code.
     writes: BTreeSet<String>,
+    /// The statement sites that may run unknown code ([`unknown_at`], `open`): the same for every
+    /// call of the caller that the walk judges.
+    unknown: std::cell::OnceCell<BTreeSet<String>>,
 }
 
 /// When a page's save runs a routine; the write comes just before [`Self::After`].
@@ -2710,13 +2723,16 @@ impl<'a, 'c> Visitor<'a, 'c> {
             let Some(site) = site.as_deref().map(statement_site) else {
                 continue;
             };
+            if !at(site) {
+                continue;
+            }
             let code = self.cx.cone_derived.code_only();
             let Some((what, sure)) = self.unnamed_write_of(to) else {
                 continue;
             };
             let row = self.ix.by_id.get(to.as_str()).copied();
             let call = r.call_sites.iter().find(|c| c.id == site);
-            if !at(site) || call.is_some_and(|c| is_checked_run(c, row)) {
+            if call.is_some_and(|c| is_checked_run(c, row)) {
                 continue;
             }
             let anchor = call.map(|c| &c.source_anchor).or_else(|| {
@@ -2834,7 +2850,9 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 Some(_) if e.event.is_some_and(|m| m.may_not_run()) => "may not run",
                 Some(_) if unknown => "writes and may run unknown code, which may commit",
                 Some(_) if !(before || bulk || repeats) => "writes and may have run already",
-                Some((_, false)) => "may write, unless its record is temporary",
+                Some((_, false)) => {
+                    "may write, unless its record is temporary or that code does not run"
+                }
                 Some((t, _)) if !cone.code.may_commit_any(e.to) => {
                     let detail = format!("a write on {t} by {who}");
                     self.witness(
@@ -2989,8 +3007,14 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     sub.source_anchor.source_unit_id.to_string(),
                     sub.source_anchor.start_line + 1,
                 ));
+                // ENG-1281: one raise with a stored record is a way on which it writes.
+                let may_leave = self.leaves_for_handed(r, sub, &|id, i| {
+                    (self.cx.handed)(id, i) == Handed::Physical
+                });
                 // ENG-452: what a sibling of an isolated event wrote ended with its own transaction.
                 if let Some((t, true)) = &wrote
+                    && !may_edges::bound_by_hand(&o)
+                    && !may_leave
                     && !self.ix.isolated_in_every_build(r)
                 {
                     let uncertain = u_in || unknown;
@@ -3040,10 +3064,18 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         );
                     }
                     if let Some((t, sure)) = wrote {
-                        let unless = if sure {
+                        let unless = if !sure {
+                            "its record is temporary or that code does not run"
+                        } else if self.ix.isolated_in_every_build(r) {
                             "it runs in a transaction of its own (the event is isolated)"
+                        } else if may_leave && may_edges::bound_by_hand(&o) {
+                            "it leaves at its start or nothing binds its codeunit \
+                             (`EventSubscriberInstance = Manual`)"
+                        } else if may_leave {
+                            "it leaves at its start, as it does for a temporary record or without \
+                             `RunTrigger`"
                         } else {
-                            "its record is temporary"
+                            "nothing binds its codeunit (`EventSubscriberInstance = Manual`)"
                         };
                         self.block(
                             "effects-incomplete",
@@ -3117,15 +3149,12 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let triggers = self.ix.rows_of(g, st.to);
         let several = ops.len() > 1;
         let own: HashSet<&str> = if several {
-            let calls = self.ix.model.calls.kept_edges().iter();
+            // A trigger's edge names the one trigger, so `calls_of` has it.
+            let calls = self.ix.calls_of(&r.id).iter();
             calls
-                .filter(|e| e.from == r.id && statement_site(&e.callsite_id) == target_site)
-                .filter(|e| match &e.target {
-                    CallTarget::One(to) => triggers.iter().any(|t| *to == t.id),
-                    // Not one of `triggers`: a trigger's edge names the one trigger.
-                    CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
-                })
-                .map(|e| e.callsite_id.as_str())
+                .filter(|(at, _)| statement_site(at) == target_site)
+                .filter(|(_, to)| triggers.iter().any(|t| *to == t.id))
+                .map(|&(at, _)| at)
                 .collect()
         } else {
             HashSet::new()
@@ -3307,15 +3336,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let target = body.id().to_string();
         // ENG-382 (design §4.1): the sites that may run unknown code (it may commit) are
         // may-clears: what ran before one is open, a candidate only.
-        let mut may = unknown_at(r, &pcx);
         // ENG-479: an operation on a call's result or a FieldRef runs at its call site, the
         // statement site the walk meets (as `unknown_at` maps its own).
-        may.extend(
-            facts
-                .open
-                .iter()
-                .map(|(_, id, _)| statement_site(id).to_string()),
-        );
+        let may = facts.unknown.get_or_init(|| {
+            let open = facts.open.iter();
+            let open = open.map(|(_, id, _)| statement_site(id).to_string());
+            unknown_at(r, &pcx).into_iter().chain(open).collect()
+        });
         let may_ids: BTreeSet<&str> = may.iter().map(String::as_str).collect();
         let mut rep: Before = sites_before_may(r, &[target.as_str()], false, true, &may_ids);
         // ENG-1095: a Commit before the site is only a may-clear where a CommitBehavior may stop it.
@@ -3658,23 +3685,31 @@ impl<'a, 'c> Visitor<'a, 'c> {
         } else if src.is_none()
             && let Some((id, to)) = fwd_own.iter().find_map(|(s, to)| {
                 let id = rep.sites.get(statement_site(s.as_deref()?))?.as_str();
+                // ENG-1026: whatever its code writes, which was a temporary record here.
+                if !self.cx.cone_derived.code_and_arms().arms.may_write(to) {
+                    return None;
+                }
                 let row = self.ix.by_id.get(to.as_str()).copied();
                 let run = r
                     .call_sites
                     .iter()
                     .any(|cs| cs.id == id && is_checked_run(cs, row));
-                // ENG-1026: whatever its code writes, which was a temporary record here.
-                let arms = self.cx.cone_derived.code_and_arms().arms;
-                (!run && arms.may_write(to)).then_some((id, row))
+                (!run).then_some((id, row))
             })
         {
             self.block(
                 crate::engine::l5::prove::CONFIGURED_DISPATCH,
                 format!("{display}#{id}"),
                 format!(
-                    "{display}: {} runs before the site and writes only through a configured \
-                     dispatch",
-                    to.map_or("a call", |t| t.name.as_str())
+                    "{display}: {} runs before the site and {}",
+                    to.map_or("a call", |t| t.name.as_str()),
+                    if to.is_some_and(|t| self.cone_write(&t.id).is_some()) {
+                        "may write: through a configured dispatch, to a record that may be \
+                         temporary, or in code that may not run, such as a subscriber that is not \
+                         known to be switched on (`BindSubscription`)"
+                    } else {
+                        "writes only through a configured dispatch"
+                    }
                 ),
                 at.clone(),
             );
@@ -3685,7 +3720,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
             self.block(
                 "effects-incomplete",
                 format!("{display}#{target}~unnamed"),
-                format!("{display}: {what}, unless it commits or its record is temporary"),
+                format!(
+                    "{display}: {what}, unless it commits, its record is temporary or that code \
+                     does not run"
+                ),
                 Some((a.source_unit_id.to_string(), a.start_line + 1)),
             );
         }
@@ -4164,6 +4202,9 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         && let Some(sub) = self.ix.row_for(g, x.to, None)
                     {
                         out.fwd.push((Some(bs.id().to_string()), sub.id.clone()));
+                        if may_edges::bound_by_hand(&x) || self.may_leave_first(&x) {
+                            out.may.extend(out.fwd.last().cloned());
+                        }
                     }
                 }
             }
@@ -4173,7 +4214,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
         }
         for e in self.ix.table_events_of(&r.id) {
             out.fwd.push((Some(e.site.to_string()), e.to.to_string()));
-            if e.open || (e.event).is_some_and(|m| self.may_exit(r, e.site, m.may_exit)) {
+            let may = |m: &crate::program::model::calls::TableEventMeta| {
+                m.by_hand || self.may_exit(r, e.site, m.may_exit)
+            };
+            if e.open || e.event.is_some_and(may) {
                 out.may.extend(out.fwd.last().cloned());
             }
         }

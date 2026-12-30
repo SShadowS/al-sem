@@ -6418,8 +6418,12 @@ pub(crate) fn callers_answer(
     let handed = |routine: &str, i: u32| {
         crate::engine::l5::pending_writes::HandedRecords::kept(model, det).of(routine, i)
     };
+    let only_physical = |routine: &str, i: u32| {
+        crate::engine::l5::pending_writes::HandedRecords::kept(model, det).only_physical(routine, i)
+    };
     let ccx = CallersCx {
         handed: &handed,
+        only_physical: &only_physical,
         model,
         g,
         summaries: &det.summaries,

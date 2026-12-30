@@ -475,8 +475,16 @@ impl Job for ExplainJob<'_> {
                         )
                         .of(routine, i)
                     };
+                    let only_physical = |routine: &str, i: u32| {
+                        crate::engine::l5::pending_writes::HandedRecords::kept(
+                            cx.view().model(),
+                            det,
+                        )
+                        .only_physical(routine, i)
+                    };
                     let ccx = crate::engine::l5::callers_context::CallersCx {
                         handed: &handed,
+                        only_physical: &only_physical,
                         model: cx.view().model(),
                         g,
                         summaries: &det.summaries,
