@@ -29,9 +29,10 @@ const NOT_OUTPUT: [&str; 4] = [
     "lib_cdo",
 ];
 /// cdo-gate and what it runs (copied into each throwaway repository).
-const SCRIPTS: [&str; 12] = [
+const SCRIPTS: [&str; 13] = [
     "board",
     "cdo-gate",
+    "phase-limits",
     "cdo-slot",
     "awake-clock",
     "mem-floor",
@@ -1686,6 +1687,125 @@ fn replay(fx: &Fx, logs: &Path) -> Run {
     }
 }
 
+/// ⟨TLS-524⟩ The summary says `SLOW` for a phase over its fixed limit in scripts/phase-limits,
+/// and still passes. At the limit it says nothing. Not judged: a phase skipped as proven, one
+/// that failed, and one the host slept through. The speed check's own waits come off its
+/// seconds first. A phase or a machine without a limit is named.
+///
+/// Planned proofs, each alone in scripts/cdo-gate: `<=` -> `<` (`lsp` is slow); the `.skipped`
+/// check dropped (`lib_cdo` is slow); the `suspended` check dropped (`output_cdo` is slow); the
+/// exit code not read (`speed_build` is slow); `waited` left at 0, or the gate's wait left out
+/// of it (`speed` says other seconds); the line for a missing limit dropped.
+#[test]
+fn summary_warns_of_a_phase_over_its_fixed_limit() {
+    let fx = Fx::new();
+    let table = "# a comment line of words\n\
+                 host:other build 1\n\
+                 host:test build 100\nhost:test speed 500\nhost:test lsp 20\n\
+                 host:test program_resolve_harness 60\nhost:test lib_cdo 1\n\
+                 host:test output_cdo 1\nhost:test speed_build 1\n";
+    write(&fx.repo().join("scripts/phase-limits"), table);
+    let logs = fx.root.join("times");
+    for (phase, secs) in [
+        ("build", 101),
+        ("speed", 900),
+        ("program_resolve_harness", 5),
+        ("lsp", 20),
+        ("l4_summary_differential", 7),
+        ("lib_cdo", 50),
+        ("output_cdo", 50),
+    ] {
+        write(
+            &logs.join(format!("{phase}.status")),
+            &format!("0 {secs}\n"),
+        );
+        let ran = "    1 test result: ok. 3 passed; 0 failed\n";
+        write(&logs.join(format!("{phase}.log")), ran);
+    }
+    write(&logs.join("lib_cdo.skipped"), "identical binaries\n");
+    write(
+        &logs.join("phases.times"),
+        "10 start output_cdo\n60 suspended output_cdo 40\n60 end output_cdo\n",
+    );
+    write(&logs.join("speed_build.status"), "1 50\n");
+    // cdo-speed's lines around the waits for a running build and for the machine's gate (30 s by
+    // their stamps), and the three that end another wait: 70 + 200 + 95 s.
+    let speed_log = |last: u32| {
+        format!(
+            "  \x20 10 cdo-speed: timed host: {{}}\n\
+             \x20  35 cdo-speed: instructions: counted per call\n\
+             \x20  40 cdo-speed: the laptop's gate is held still\n\
+             \x20 110 cdo-speed: warm-up: host CPU pressure 3.0 % (avg60, host), calm enough after 70 s\n\
+             \x20 300 cdo-speed: r1: host CPU pressure 40.0 % (avg60) stayed above 15.0 % for 200 s: running anyway, UNDER LOAD\n\
+             \x20 400 cdo-speed: r2: acpitz 90.0 C at the start, 79.0 C after {last} s\n\
+             \x20 900 cdo-speed: PASS\n"
+        )
+    };
+    write(&logs.join("speed.log"), &speed_log(200));
+    let speed = std::fs::read_to_string(fx.repo().join("scripts/cdo-speed")).unwrap();
+    for said in [
+        "calm enough after ",
+        ") stayed above {",
+        " C after {",
+        "}timed host: {json.dumps(host)}",
+        "\"the laptop's gate is held still\"",
+    ] {
+        assert!(speed.contains(said), "cdo-speed no longer logs {said:?}");
+    }
+
+    let summary = |machine: &str| {
+        let out = crate::clean_env::command("bash")
+            .env("KRAKEN_TARGET", machine)
+            .arg(fx.repo().join("scripts/cdo-gate"))
+            .arg(format!("--summary={}", logs.display()))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.code(), Some(0), "a warning only: {text}");
+        let mut said: Vec<String> = text
+            .lines()
+            .filter(|l| l.contains("SLOW") || l.contains("not judged"))
+            .map(str::to_owned)
+            .collect();
+        said.sort();
+        said
+    };
+    let build = "cdo-gate:   SLOW build: 101 s, limit 100 s";
+    let no_limit = "cdo-gate:   phase times not judged, no limit in scripts/phase-limits: \
+                    l4_summary_differential";
+    assert_eq!(summary("host:test"), [build, no_limit]);
+    write(&logs.join("speed.log"), &speed_log(95));
+    let slow = "cdo-gate:   SLOW speed: 505 s, limit 500 s (without its 395 s of waiting for \
+                a free machine)";
+    assert_eq!(summary("host:test"), [build, slow, no_limit]);
+    let none = "cdo-gate:   phase times not judged: scripts/phase-limits has no line for this \
+                machine (host:new)";
+    assert_eq!(summary("host:new"), [none]);
+}
+
+/// ⟨TLS-524⟩ The table itself: every line is `<machine> <phase> <seconds>`, no phase twice.
+/// The fixed limits of a machine cover every phase of the gate.
+#[test]
+fn phase_limits_name_every_phase_once() {
+    let table = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/phase-limits");
+    let table = std::fs::read_to_string(table).unwrap();
+    let mut seen: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for line in table.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = line.split(' ').collect();
+        assert!(f.len() == 3 && f[2].parse::<u32>().is_ok(), "{line}");
+        seen.entry(f[0]).or_default().push(f[1]);
+    }
+    assert!(!seen.is_empty());
+    for (machine, mut phases) in seen {
+        phases.sort_unstable();
+        let mut want = vec!["build", "land-gh-ci", "output_cdo", "output_cdo_impact"];
+        want.extend(["speed", "speed_build"]);
+        want.extend(NOT_OUTPUT);
+        want.sort_unstable();
+        assert_eq!(phases, want, "{machine}");
+    }
+}
+
 /// ⟨TLS-401⟩ 1. A moved run that skipped FAILs although its copy of the end
 /// recheck failed: master FAILed only on the copy (`inputs-moved`), so a failed
 /// `cp` read as PASS. Proof: red on master's script (exit 0, a false pass).
@@ -3307,21 +3427,28 @@ echo "cdo-speed: PASS"
         (r, order, proof.unwrap_or_default())
     };
 
-    // ⟨TLS-516⟩ The test build in a small container: the dependencies and the lib with `jobs`,
-    // then the whole command with one compiler at a time. Elsewhere only that command.
-    let whole = "test --profile cdo --no-run --test program_resolve_harness --test lsp \
-                 --test l4_summary_differential --test cli -p al-sem --lib\n";
+    // ⟨TLS-516, TLS-524⟩ The test build in a small container: the dependencies and the lib with
+    // `jobs`, the other test programs with one compiler at a time, then the lib's test program
+    // alone with `jobs` again. Elsewhere one command.
+    let others = "test --profile cdo --no-run --test program_resolve_harness --test lsp \
+                  --test l4_summary_differential --test cli -p al-sem";
+    let whole = format!("{others} --lib\n");
     let first = |jobs: u32| {
         format!(
             "test build: jobs={jobs} test --profile cdo --no-run -p al-sem --test l4_summary_differential\n"
         )
     };
-    let in_two = |jobs: u32| format!("{}test build: jobs=1 {whole}", first(jobs));
+    let in_steps = |jobs: u32| {
+        format!(
+            "{}test build: jobs=1 {others}\ntest build: jobs={jobs} test --profile cdo --no-run -p al-sem --lib\n",
+            first(jobs)
+        )
+    };
 
     let (r, order, proof) = gate("aarch64", &[], &[]);
     let r = r.ok();
     let speed_first = "speed build: beside=no jobs=2\n";
-    assert_eq!(order, speed_first.to_owned() + &in_two(2), "{}", r.text);
+    assert_eq!(order, speed_first.to_owned() + &in_steps(2), "{}", r.text);
     let want = format!(
         "speed-passed base={base} tree={tree} entry={blob} host=host:test grammar={built_with}\n"
     );
@@ -3333,12 +3460,12 @@ echo "cdo-speed: PASS"
         let (r, order, _) = gate("aarch64", &[], &[("CARGO_BUILD_JOBS", mine)]);
         let r = r.ok();
         assert!(
-            order.ends_with(&in_two(used)),
+            order.ends_with(&in_steps(used)),
             "{mine}: {order}: {}",
             r.text
         );
         let said = format!(
-            "build jobs: the test build {used} and 1 for its last, large parts, the speed build 2\n"
+            "build jobs: the test build {used} (1 for large test programs other than the lib's), the speed build 2\n"
         );
         assert!(r.text.contains(&said), "{mine}: {}", r.text);
     }
@@ -3348,12 +3475,27 @@ echo "cdo-speed: PASS"
     let (r, order, _) = gate("aarch64", &["--no-speed"], &[("CDO_GATE_CGROUP", &big)]);
     let r = r.ok();
     assert_eq!(order, format!("test build: jobs=2 {whole}"), "{}", r.text);
-    // A failed first step fails the gate, and the second never starts.
-    let fails = "echo \"test build: jobs=$CARGO_BUILD_JOBS $*\" >> \"$STUB_FX/order\"; \
-                 case \"$*\" in *' --lib'*) ;; *) exit 101 ;; esac";
-    let (r, order, _) = gate("aarch64", &["--no-speed"], &[("STUB_AT_BUILD", fails)]);
-    assert_eq!(r.code, Some(1), "{}", r.text);
-    assert_eq!(order, first(2), "{}", r.text);
+    // A failed step fails the gate, and the next never starts.
+    let all = in_steps(2);
+    let ends: Vec<usize> = all.match_indices('\n').map(|(i, _)| i + 1).collect();
+    assert_eq!(ends.len(), 3, "{all}");
+    for (step, end) in ends.iter().enumerate() {
+        let fails = format!(
+            "echo \"test build: jobs=$CARGO_BUILD_JOBS $*\" >> \"$STUB_FX/order\"; \
+             [ $(wc -l < \"$STUB_FX/order\") -le {step} ] || exit 101"
+        );
+        let (r, order, _) = gate("aarch64", &["--no-speed"], &[("STUB_AT_BUILD", &fails)]);
+        assert_eq!(r.code, Some(1), "{}", r.text);
+        assert_eq!(order, all[..*end], "{}", r.text);
+    }
+    // ⟨TLS-524⟩ A subset builds only what it needs: no lib test here, no other target there.
+    let small = first(2);
+    let one = "test build: jobs=1 test --profile cdo --no-run --test l4_summary_differential\n";
+    let lib = "test build: jobs=2 test --profile cdo --no-run -p al-sem --lib\n";
+    for (only, rest) in [("l4", one), ("lib", lib)] {
+        let (r, order, _) = gate("aarch64", &["--only", only], &[]);
+        assert_eq!(order, format!("{small}{rest}"), "{only}: {}", r.text);
+    }
     // ⟨TLS-516⟩ The memory record covers the build and the speed timing, and only in the timing
     // it lacks the gate's own share. (A sample every 2 s: each build and the phase take 5 s.)
     if std::fs::read_to_string("/sys/fs/cgroup/memory.stat").is_ok() {

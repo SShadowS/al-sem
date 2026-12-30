@@ -67,6 +67,9 @@
 # (exit 1, `FAIL: OUT OF MEMORY`), also when every test passed, and beats a VOID. Re-run
 # it: it is not a test failure.
 #
+# ⟨TLS-524⟩ The summary says `SLOW <phase>` for a phase over its fixed limit in
+# scripts/phase-limits (land repeats it in its PASS line): a warning, never a failure.
+#
 # ⟨TLS-507⟩ A run on its own (not a landing's) tells kraken's board when it waits for the slot,
 # runs and ends (scripts/board); the info modes say nothing.
 #
@@ -654,8 +657,8 @@ pass_fail=""
 # also hashes every SLOT_FILES entry (its copy check), each listed here; that is on purpose.
 pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/mem-floor scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py scripts/target_heal.py scripts/board)
 pass_scripts_output=(scripts/ir-cache-report-check)
-# Ends before the first test phase starts: keyed for no phase.
-pass_scripts_none=(scripts/cdo-speed)
+# Ends before the first test phase starts, or is read only after the last: keyed for no phase.
+pass_scripts_none=(scripts/cdo-speed scripts/phase-limits)
 pass_phases=(program_resolve_harness lsp l4_summary_differential lib_cdo output_cdo output_cdo_impact)
 # An inherited name matching this: no record and no skip (section 4): the
 # engine's own switches and test seams, and the build overrides (land's list
@@ -1886,6 +1889,39 @@ phase_memory() { # <logs> [phase]
             }
         }' "$1/phases.times" "$1/memory.timeline"
 }
+# ⟨TLS-524⟩ One `SLOW` line per phase that took longer than scripts/phase-limits allows on this
+# machine: a warning, never a failure. Not judged: a phase skipped as proven, one that failed or
+# is void, and one the host slept through. cdo-speed's own waits do not count. Those for a calm
+# host and for heat end in a line of its log that gives the seconds; those for a running build and
+# for the machine's gate lie between two lines, whose stamps (the log's first column) are seconds too.
+slow_phases() { # <phase>...
+    local limits p rc secs limit waited none=""
+    limits=$(awk -v m="${KRAKEN_TARGET:-}" 'NF == 3 && $1 == m { print $2, $3 }' "$(dirname "$0")/phase-limits" 2>/dev/null)
+    if [[ -z "$limits" ]]; then
+        echo "cdo-gate:   phase times not judged: scripts/phase-limits has no line for this machine (${KRAKEN_TARGET:-KRAKEN_TARGET is not set})"
+        return 0
+    fi
+    for p in "$@"; do
+        [[ -f "$logs/$p.status" && ! -s "$logs/$p.skipped" ]] || continue
+        ! awk -v p="$p" '$2 == "suspended" && $3 == p { f = 1 } END { exit !f }' "$logs/phases.times" 2>/dev/null || continue
+        read -r rc secs < "$logs/$p.status"
+        [[ "$rc" == 0 && "$secs" =~ ^[0-9]+$ ]] || continue
+        limit=$(awk -v p="$p" '$1 == p { print $2 }' <<< "$limits")
+        [[ -n "$limit" ]] || { none+=" $p"; continue; }
+        waited=0
+        [[ "$p" != speed || ! -r "$logs/speed.log" ]] || waited=$(awk '
+            /cdo-speed: timed host: / { asked = $1 }
+            /cdo-speed: the laptop.s gate is held still/ && asked != "" { n += $1 - asked }
+            match($0, /(calm enough after|stayed above [0-9.]+ % for|[0-9.]+ C after) [0-9]+ s/) {
+                k = split(substr($0, RSTART, RLENGTH), w, " ")
+                n += w[k - 1]
+            }
+            END { print n + 0 }' "$logs/speed.log")
+        ((secs - waited <= limit)) ||
+            echo "cdo-gate:   SLOW $p: $((secs - waited)) s, limit $limit s$( ((waited == 0)) || echo " (without its $waited s of waiting for a free machine)")"
+    done
+    [[ -z "$none" ]] || echo "cdo-gate:   phase times not judged, no limit in scripts/phase-limits:$none"
+}
 # ⟨TLS-401⟩ Whether any phase has a `<phase>.skipped` entry, even an empty or
 # half-written one: it is all the parallel layout's lane 2 leaves of its skips.
 # Each name is checked literally (a glob would read `[` in the logs path as a
@@ -1977,6 +2013,7 @@ summarize() {
             }
             printf "cdo-gate:   host suspended %s s %s %s (%s)\n", $4, w, p, t
         }' "$logs/phases.times" 2>/dev/null
+    slow_phases speed_build build "${phases[@]}"
     # ⟨TLS-32⟩ The layout the test phases took.
     [[ -f "$logs/layout" ]] && echo "cdo-gate:   layout: $(cat "$logs/layout")"
     # ⟨ENG-110⟩ The IR cache verdicts and summed counters of the two output phases.
@@ -2976,7 +3013,7 @@ fi
 heal_target cdo-gate cdo || exit 1
 # ⟨TLS-516⟩ The jobs a build may use, for the summary: cdo-speed's own takes the entry's.
 jobs_said="the test build ${CARGO_BUILD_JOBS:-as cargo chooses}"
-! mem_small || jobs_said+=" and 1 for its last, large parts"
+! mem_small || jobs_said+=" (1 for large test programs other than the lib's)"
 ((speed == 0)) || jobs_said+=", the speed build ${host_jobs:-${CARGO_BUILD_JOBS:-as cargo chooses}}"
 echo "$jobs_said" > "$logs/build.jobs"
 # ⟨TLS-19⟩ The container's memory while this run builds, times and tests (⟨TLS-516⟩ from
@@ -3074,16 +3111,25 @@ build_targets=(--test program_resolve_harness --test lsp --test l4_summary_diffe
     --test cli -p al-sem --lib)
 [[ -n "$only" ]] && build_targets=("${only_build[@]}")
 # ⟨TLS-516⟩ The compilers of al-sem's lib test and of a large test target take 6 to 8 GB each,
-# and two at once ended a landing. So in a small container a small test comes first, which
-# builds the dependencies and the lib, then the whole command one compiler at a time. The
-# first step builds what the second needs anyway (but for a subset without l4: that one small
-# test extra); what gets tested is the second's.
+# and two at once ended a landing. So a small container builds in steps, never two of them
+# side by side: a small test, which brings the dependencies and the lib (for a subset without
+# l4 that one test is extra); the other test programs, one compiler at a time; last and alone
+# the lib's own test program. ⟨TLS-524⟩ That one keeps the usual jobs: with one job rustc also
+# generates code on one thread, which took about 11 minutes.
 build_tests() {
-    if mem_small; then
-        cargo test "${profile[@]}" --no-run -p al-sem --test l4_summary_differential || return
-        local -x CARGO_BUILD_JOBS=1
+    if ! mem_small; then
+        cargo test "${profile[@]}" --no-run "${build_targets[@]}"
+        return
     fi
-    cargo test "${profile[@]}" --no-run "${build_targets[@]}"
+    cargo test "${profile[@]}" --no-run -p al-sem --test l4_summary_differential || return
+    local t others=() lib=0
+    for t in "${build_targets[@]}"; do
+        if [[ "$t" == --lib ]]; then lib=1; else others+=("$t"); fi
+    done
+    if [[ " ${others[*]}" == *" --test "* ]]; then
+        CARGO_BUILD_JOBS=1 cargo test "${profile[@]}" --no-run "${others[@]}" || return
+    fi
+    ((lib == 0)) || cargo test "${profile[@]}" --no-run -p al-sem --lib
 }
 if ! run_phase build build_tests; then
     tail -n 60 "$logs/build.log"
