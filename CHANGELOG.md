@@ -122,6 +122,11 @@ line says so where it was not asked, or where it answered right.
 - `prove` can say a wrong `no` for a page that has another name in some build (`#if` around its header). An extension
   that names the second one and sets `DeleteAllowed` or `ModifyAllowed` back to `true` is not seen, so al-sem takes it
   that no user can delete or change a row there (ENG-1269).
+- An app can still write to a table that has moved to another app through its old name: table `Crate` has moved and is
+  `Basket` there, and the code says `C: Record Crate` and `C.Insert(true)`. Business Central then runs `Basket`'s
+  `OnInsert`, the subscribers of `Basket`'s insert events, and the global database trigger when it is switched on for
+  `Basket` (measured). `prove` can say a WRONG `no` for each of the three, and a wrong `yes` for `Crate`'s own `OnInsert`,
+  which does not run. 3.1.0 does the same (ENG-1321).
 - `no, except may via global trigger` is such a `no` too: in the JSON `answer` is `no`, and `globalTriggers`,
   `assumptions` and `scope.analysis` say that it is not firm.
   An app can make the change log always log further tables (event `OnAfterIsAlwaysLoggedTable`). `prove` doesn't read
@@ -229,6 +234,9 @@ line says so where it was not asked, or where it answered right.
 - `callers-have-pending-writes` reads a check such as `if Shelf.IsTemporary() then exit` only in an event subscriber, and
   only on a parameter called `Rec`. With another name, or in a procedure that is called, it says `yes` also when every
   record handed over is temporary, though nothing is written then. `writes-table` doesn't have this fault (ENG-1290).
+- An isolated event (`[IntegrationEvent(false, false, true)]`) that is raised while no write is open ends its own
+  transaction (measured). `callers-have-pending-writes` still counts what its subscribers wrote as open for the code after
+  the raise, so it can say a wrong `yes` there. 3.1.0 does the same (ENG-1322).
 - `alsem policy check`: a rule on `capability.resource.http.method`, such as one that forbids `Post`, doesn't see the
   method of a request sent with `HttpClient.Send`. al-sem knows that call only as `Send`, so the rule passes also when the
   request is a POST. To catch these calls too, let the rule name `Send` as well (ENG-1292).
