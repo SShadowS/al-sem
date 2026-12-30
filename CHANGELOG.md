@@ -2104,7 +2104,7 @@ snapshots carry the file, so a build in one knows its commit.
   has. What gets tested is the same; elsewhere nothing changes.
 - `cdo-gate`, `cdo-before-after` and `cdo-speed` keep a `CARGO_BUILD_JOBS` that is smaller than the machine's entry in
   `scripts/timed-hosts`; before, the entry's number replaced it without a word. The gate's summary says how many jobs
-  the test build used.
+  each build used.
 - `cdo-gate`'s memory record covers the builds and the speed check too, no longer only the test phases. During the timing
   it reads only the container's figure, so that as little as possible runs beside it.
 - `land` without `TREE_SITTER_AL_PATH` takes the main checkout's `tree-sitter-al`. Before, it looked for one in the gate

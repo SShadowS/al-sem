@@ -77,8 +77,8 @@
 # (`cdo_whole_program_v2_matches_frozen_digest`, and most of
 # `program_resolve_harness`). This script unsets `CDO_WS`/`ENFORCE_CDO_WS` so they
 # always skip here, whatever the caller's environment: in a debug build they cost
-# ~5 minutes per run (measured 2026-10-04: `abi_ingestion_integrity_cdo_gate`
-# alone took 243 s), and `scripts/cdo-gate` already runs every one of them in an
+# minutes per run (measured 2026-10-04; most of it in one test,
+# `abi_ingestion_integrity_cdo_gate`), and `scripts/cdo-gate` already runs every one of them in an
 # optimized build with `ENFORCE_CDO_WS=1`. Before 2026-10-04 an exported `CDO_WS`
 # made them run here too, which is why this script was slow on some machines.
 #

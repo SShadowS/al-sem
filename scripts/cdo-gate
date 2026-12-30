@@ -35,8 +35,8 @@
 # judged on CPU time, wall time and peak memory. It runs alone, before the
 # test lanes. `--no-speed` (or CDO_GATE_NO_SPEED=1) skips it and says so
 # loudly. It reads /proc, so it is Linux only: on Windows the gate FAILS
-# unless given --no-speed. Measured cost on 2026-11-09 (Linux, 22 cores): its timing 178-301 s
-# (505 s with every core busy elsewhere), plus the working tree's release-fast
+# unless given --no-speed. Its cost: the timing (about twice as long with every core busy
+# elsewhere; 2026-11-09, Linux, 22 cores), plus the working tree's release-fast
 # build (incremental) and, once per master commit, the base build (~245 s,
 # beside the test build).
 #
@@ -45,8 +45,8 @@
 # layout now: `output_cdo` alone; then the impact phase (`output_cdo_impact`);
 # then lane 2 (program_resolve_harness, lsp, l4_summary_differential, then the
 # lib's CDO tests, one after another). ⟨TLS-36⟩ That serial order is the
-# default: on server1 it took 875 s against 1,131 s with lane 2 beside the
-# impact phase. `CDO_GATE_LAYOUT=parallel` asks for lane 2 beside it (taken
+# default: on server1 lane 2 beside the impact phase took x1.29 its time.
+# `CDO_GATE_LAYOUT=parallel` asks for lane 2 beside it (taken
 # only when the host has the memory); `CDO_GATE_SERIAL=1` runs every phase in
 # a row and wins over it. See
 # `plan_layout`; `--layout` prints the layout this host would take now. (The
@@ -109,20 +109,14 @@
 # literal names (scripts/gate-inert guards the literals) could leave its
 # phase skipped wrongly.
 #
-# Measured 2026-11-09 on Linux (22 cores, 93 GB), `cdo` profile, warm build,
-# on a machine other agents were also using (their load alone 10-30, at times
-# over 100), so read the numbers as a range:
-#   before (phases in a row, whole --lib): 1184 s and 1164 s; peak 39.5 GB
-#     program_resolve_harness 41-45 s, lsp 8 s, l4_summary_differential 17-18 s,
-#     cli output_cdo 780-808 s, --lib 290-317 s (3,214 tests)
-#   after (two lanes): 834-910 s; peak 51-58 GB (the summed RSS of the gate's
-#     processes, its cgroup's memory.peak). The length is output_cdo's impact
-#     ratchets (768 s and 886 s in the last run); lane 2 ended at 736 s.
-# output_cdo was long because its impact ratchets ran their one-shot `alsem
-# impact` calls one after another (603 s and 703 s measured alone); they now
-# run at once. The lib phase runs the 17 lib tests whose path holds `cdo` (15
-# read CDO_WS); the rest read no CDO_WS and run in every task gate
-# (`scripts/ci-steps task`/`test`), with the same result.
+# Measured 2026-11-09 on Linux (22 cores), `cdo` profile, warm build, on a
+# machine other agents were also using: the two lanes of that time (of the lib only
+# the CDO tests, and the one-shot `alsem impact` calls all at once) took about x0.74
+# the time of the phases in a row with the whole --lib, at about x1.4 the peak
+# memory. The length is output_cdo's impact ratchets, whose
+# calls ran one after another before. The lib phase runs the
+# lib tests whose path holds `cdo`; the rest read no CDO_WS and run in every task
+# gate (`scripts/ci-steps task`/`test`), with the same result.
 set -uo pipefail
 # ⟨TLS-190⟩ The VOID exit (see the header).
 SUSPEND_VOID_EXIT=66
@@ -151,14 +145,15 @@ dry_run=0
 # the impact phase when the memory allows it, else after it; `CDO_GATE_SERIAL=1`
 # runs every phase one after another, as before. The summary names the layout.
 #
-# The gate's own memory (its process tree's RSS, `memory.timeline`'s third
-# column; 12 gates, 2026-11-12/13): the impact phase at most 16,076 MiB.
-# lib_cdo runs its tests at 2 threads in every layout (⟨TLS-322⟩; 4 before): its
-# peak is about its two largest tests summed (4,552 and 4,501 MiB, TLS-32's census,
-# one test per process), 9,100 MiB rounded up; its five long tests measured 8,386 at
-# 2 threads. At 4 it was the gate's highest peak, for 12 s less on those five tests
-# (one run each, 2026-12-12). The harness, lsp and l4 (≤ ~8,400 own) run before it,
-# one at a time.
+# The constants below, the first two rounded up:
+#   impact_own_mib  the impact phase's highest own memory (its process tree's RSS,
+#                   `memory.timeline`'s third column) in 12 gates (2026-11-12/13);
+#   lib_own_mib     lib_cdo's two largest tests summed (TLS-32's census, one test per
+#                   process); its five long tests at 2 threads stayed below it;
+#   headroom_mib    the owner's 4 GiB rule.
+# lib_cdo runs its tests at 2 threads in every layout (⟨TLS-322⟩; 4 before). At 4 it was
+# the gate's highest peak, for little time saved on those five tests (one run each,
+# 2026-12-12). The harness, lsp and l4 (each below lib_own_mib) run before it, one at a time.
 #
 # Lane 2 runs beside the impact phase when the need fits both bounds, read once when
 # the section starts (after `output_cdo`, whose memory is then freed, and before
@@ -169,7 +164,7 @@ dry_run=0
 #   - the host (MemAvailable): the gate's start floor is sized for a serial
 #     gate, which must not push the host into swap.
 # One doesn't fit: lane 2 after the impact phase. Review r1 (sol and Opus): the
-# host alone said `parallel` while the container had ~42.7 GB free.
+# host alone said `parallel` while the container had too little free.
 impact_own_mib=16100
 lib_own_mib=9100
 headroom_mib=4096
@@ -261,9 +256,9 @@ plan_layout() {
         return
     fi
     # ⟨TLS-36, 2026-11-13⟩ Serial by default; the parallel layout only when
-    # asked. Measured on server1, one tree, both gates back to back: serial
-    # 875 s, parallel 1,131 s. Lane 2 on the 8 efficiency cores ran 2.5-3x its
-    # serial time, and the impact phase still went 359 -> 510 s (note
+    # asked. Measured on server1, one tree, both gates back to back: parallel
+    # took x1.29 the time of serial. Lane 2 on the 8 efficiency cores ran 2.5-3x
+    # its serial time, and the impact phase still took x1.42 its own (note
     # `2026-11-13-lib-cdo-census.md`).
     if [[ "${CDO_GATE_LAYOUT:-}" != parallel ]]; then
         layout_line="sequential: lane 2 after the impact phase (the default; CDO_GATE_LAYOUT=parallel asks for lane 2 beside it)"
@@ -1847,7 +1842,7 @@ pass_prune() {
 #
 # ⟨TLS-74⟩ Per phase: the highest container-unreclaimable sample while it ran,
 # with the gate's own MiB and its count of `alsem` processes at that sample
-# (every one: one-shot CLI calls and engine hosts hold a CDO model, ~5-6 GB
+# (every one: one-shot CLI calls and engine hosts hold a whole CDO model
 # each; an `alsem mcp` front end holds none). From `phases.times` and
 # `memory.timeline`, so `--summary=` of a past run shows it too (a timeline from
 # before TLS-74 has no count: "?"). The container figure includes other agents
@@ -2444,8 +2439,8 @@ fi
 # every test executable. Timing claims still need full `release` (`perf_bounds`,
 # benches, the SHA-pinned north-star measure — CLAUDE.md "Build Commands").
 profile=(--profile cdo)
-# cargo test, not nextest: measured 2026-10-18, nextest took 97-112 s against
-# 72-84 s here (peak ~3.2 GB both). nextest runs one process per test, and
+# cargo test, not nextest: measured 2026-10-18, nextest took about x1.3 the time
+# of cargo test here (same peak memory). nextest runs one process per test, and
 # program_resolve_harness rebuilds its shared CDO context (`CDO_SHARED`) in each;
 # output_cdo's tests share one MCP server's answers per process the same way.
 
@@ -2513,7 +2508,7 @@ board testing running "$board_key" --where laptop
 # ⟨TLS-87⟩ The pre-submit record: a passing `--only` run records its phases
 # under the tree it ran on, so `scripts/land` can see that a branch had its
 # pre-submit CDO subset (twice a branch was landed without it, and the landing
-# gate failed after 23-25 min on what the subset would have caught). A file
+# gate failed late in its run on what the subset would have caught). A file
 # named after the tree hash, in the git directory every worktree shares
 # (`<common dir>/cdo-presubmit/<tree>`), one phase a line (the union of every
 # passing run on that tree). It is written only when the work tree was CLEAN
@@ -3011,16 +3006,16 @@ if [[ -n "$gwhy" ]]; then
     exit 1
 fi
 heal_target cdo-gate cdo || exit 1
-# ⟨TLS-516⟩ The jobs a build may use, for the summary: cdo-speed's own takes the entry's.
+# ⟨TLS-516⟩ The jobs a build may use, for the summary; cdo-speed's own build follows the same rule.
 jobs_said="the test build ${CARGO_BUILD_JOBS:-as cargo chooses}"
 ! mem_small || jobs_said+=" (1 for large test programs other than the lib's)"
-((speed == 0)) || jobs_said+=", the speed build ${host_jobs:-${CARGO_BUILD_JOBS:-as cargo chooses}}"
+((speed == 0)) || jobs_said+=", the speed build ${CARGO_BUILD_JOBS:-as cargo chooses}"
 echo "$jobs_said" > "$logs/build.jobs"
 # ⟨TLS-19⟩ The container's memory while this run builds, times and tests (⟨TLS-516⟩ from
 # the first build on, before only the test lanes), against its
 # `memory.max`, in the summary. Not `memory.current`: it counts page cache,
-# which the kernel reclaims before any OOM, so it sat at the limit (49151 of
-# 49152 MiB) on a gate that never came near one. What cannot be reclaimed is
+# which the kernel reclaims before any OOM, so it sat at the limit
+# on a gate that never came near one. What cannot be reclaimed is
 # `memory.stat`'s anon + shmem + kernel minus slab_reclaimable; its highest
 # value, sampled every 2 s, is the headroom the 4 GiB rule is about. The
 # cgroup's own `memory.events` counters (oom, oom_kill, and max: times the
@@ -3162,7 +3157,7 @@ if [[ -n "$pass_off" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# The speed phase runs ALONE, before the test lanes: their load (tens of GB,
+# The speed phase runs ALONE, before the test lanes: their load (much memory,
 # every core) would be noise in its timings.
 # ---------------------------------------------------------------------------
 if [[ "$speed" -eq 1 ]]; then
@@ -3240,15 +3235,15 @@ ir_cache_phase() {
 }
 
 # ⟨TLS-19, owner 2026-11-11⟩ `cdo_impact_ratchets` and `cdo_impact_base_ratchets`
-# run one-shot `alsem impact` processes (each builds the CDO model; 4-7 min, on
-# about 3 cores) and held `output_cdo` open 470-700 s after its other tests
+# run long one-shot `alsem impact` processes (each builds the CDO model, on
+# about 3 cores) and held `output_cdo` open long after its other tests
 # (TLS-16's note). They are their own phase, run LAST, after every other phase
-# (both tests at once: five CDO models, ~14 GB, with no other phase beside them).
+# (both tests at once: five CDO models, with no other phase beside them).
 # ⟨TLS-23, 2026-11-11⟩ TLS-19 ran them beside the other phases. Three gates on
-# the shared kraken host: test phases 874 s and 1,232 s with both tests at once
-# (the second with 2,836 MiB headroom, under the owner's 4 GiB rule: lib_cdo's
-# test process alone reaches 25-29 GB), then 1,641 s one test at a time (8 GiB
-# headroom, slower than the 1,170 s the phases took one after another). A lane
+# the shared kraken host, against the phases one after another: both tests at once
+# took x0.75 and x1.05 the time (the second went below the owner's 4 GiB rule:
+# lib_cdo's test process alone took most of the memory), one test at a time x1.4
+# (with more headroom than the rule asks for). A lane
 # staged to fit the memory would have saved little more. Serial again; the
 # memory sampler stays (note `2026-11-11-cdo-gate-time.md`, "TLS-19/TLS-23").
 # ⟨TLS-32, 2026-11-13⟩ It runs after `output_cdo`, with lane 2 beside it when
@@ -3260,12 +3255,12 @@ phase_output_cdo_impact() {
 }
 
 # ⟨2026-10-20⟩ 4 threads, not 1: measured on CDO, cdo profile, warm, two runs
-# each: 35.7-37.5 s at 1 thread against 17.3-18.4 s at 4. The harness shares ONE
+# each: 4 threads took about half the time of 1. The harness shares ONE
 # CDO context (`CDO_SHARED`, a `OnceLock`), calls no `set_var`, and writes only
 # in regen mode (one golden per test) or into its own tempdir.
 # ⟨2026-10-31, memory⟩ `cdo_i264_closed_interface_site_census` once composed a
-# whole capability snapshot of the cross-app CDO model (45.8 GB) to read only
-# its call-site rows; it calls `compose_callsite_resolutions` (3.1 GB) since.
+# whole capability snapshot of the cross-app CDO model to read only its
+# call-site rows; it calls `compose_callsite_resolutions` since (x0.07 the memory).
 phase_harness() {
     run_phase program_resolve_harness "${lane2_nice[@]}" "${lane2_pin[@]}" \
         cargo test "${profile[@]}" --test program_resolve_harness -- --test-threads=4
@@ -3297,12 +3292,11 @@ phase_l4() {
 # cdo_ws_or_enforce`) panics in the task gate for any test the filter misses,
 # and `cdo_ws_is_read_only_through_the_gate` refuses a test that reads CDO_WS
 # around it. Threads: 2 in every layout (`lib_threads` says why). The CDO tests each
-# build their own model; measured alone (TLS-32's census, 2026-11-13, cdo profile, one
-# test per process): at most 4,552 MiB each (since TLS-35), 507 s summed (note
-# `2026-11-13-lib-cdo-census.md`).
+# build their own model; each was measured alone (TLS-32's census, 2026-11-13, cdo profile,
+# one test per process; note `2026-11-13-lib-cdo-census.md`).
 #
 # ⟨TLS-36⟩ Longest first: libtest starts tests in name order, so the longest
-# (`retained_emission`, ~105 s alone) started last and left a tail. The phase
+# (`retained_emission`, about a fifth of all their time) started last and left a tail. The phase
 # runs the five longest by name first (`--exact`), then the rest (`--skip` each),
 # in every layout. The summary sums both runs' counts. `--skip` matches a
 # SUBSTRING while the first run matches exactly, so a long test renamed to a
@@ -3374,7 +3368,7 @@ lane2() {
 
 # ⟨2026-11-09⟩ Lane 2 runs at a lower CPU priority (`nice -n 10`): beside it
 # runs the gate's longest phase, the impact ratchets' one-shot `alsem impact`
-# calls (minutes each, ~3 cores each). Starved at the start (every other test
+# calls (long, and several cores each). Starved at the start (every other test
 # busy) they ran longest; lane 2 takes what they leave. (Beside `output_cdo`
 # until TLS-23; beside the impact phase since TLS-32. Run after it, the nice
 # costs nothing.)
@@ -3384,8 +3378,8 @@ lane2_nice=(nice -n 10)
 # it). Its tests' thread pools size themselves from the
 # CPUs they may use (rayon, `available_parallelism`), so lane 2 takes at most
 # those, and the impact phase keeps the rest. TLS-32's first parallel gate had
-# lane 2's tests at 2.3-3.3x their time alone and the impact phase at 472 s
-# against ~350: both fought for every core. Empty: no pin.
+# lane 2's tests at 2.3-3.3x their time alone and the impact phase at about
+# x1.35: both fought for every core. Empty: no pin.
 lane2_pin=()
 # ⟨TLS-32⟩ The layout (`plan_layout`), decided when the parallel section would
 # start: after `output_cdo`, whose memory is then freed.

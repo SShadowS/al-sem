@@ -7397,7 +7397,7 @@ fn lib_cdo_fails_when_a_long_test_is_not_found_by_name() {
 
 /// TLS-36: serial is the default, even with every byte of memory free; the
 /// parallel layout only when `CDO_GATE_LAYOUT=parallel` asks. Measured on
-/// server1 on one tree back to back: serial 875 s, parallel 1,131 s.
+/// server1 on one tree back to back: parallel took x1.29 the time of serial.
 ///
 /// Mutation (2026-11-13): `plan_layout` without its `CDO_GATE_LAYOUT` check
 /// -> plenty of memory gives "parallel:" and the assert fails.
