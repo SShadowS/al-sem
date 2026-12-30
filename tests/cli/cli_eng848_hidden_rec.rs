@@ -272,6 +272,15 @@ fn a_stored_pages_rec_stays_a_stored_one() {
     assert_eq!(answers("PageExtension More", &extension, &names), want);
 }
 
+/// Only a page's `Rec` is marked: a codeunit's stays the stored record it runs on.
+#[test]
+fn a_codeunits_rec_stays_a_stored_one() {
+    let run = split_var("P", "Other", "Rec.Insert();")
+        .replace("    procedure P()", "    trigger OnRun()");
+    let code = format!("codeunit 50014 \"Posts\"\n{{\n    TableNo = \"Vat\";\n{run}}}\n");
+    assert_eq!(answers("Codeunit Posts", &code, &["OnRun"]), ["OnRun: yes"]);
+}
+
 /// al-sem doesn't list `Deep`, but no global of a page can be called `Rec`.
 #[test]
 fn a_global_that_is_not_listed_leaves_the_pages_rec_temporary() {
