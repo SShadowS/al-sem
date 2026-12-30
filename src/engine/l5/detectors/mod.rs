@@ -85,8 +85,8 @@ use crate::engine::l5::detector_context::{DetectorContext, SiteEdge};
 use crate::engine::l5::finding::{LooseSubject, SourceAnchor};
 use crate::engine::l5::registry::{Concern, Detector, substrate};
 use crate::program::body::features::{
-    FlowFact, PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee, PExpressionInfo,
-    PathHint,
+    FlowFact, NAMESPACE_END, PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee,
+    PExpressionInfo, PathHint, namespaced_key,
 };
 use crate::program::model::calls::CallTarget;
 use crate::program::model::symbol_table::SymbolTable;
@@ -2326,7 +2326,8 @@ pub(crate) fn is_virtual_system_table(name: &str) -> bool {
 /// known BC virtual/system table — i.e. its type did NOT resolve to a workspace
 /// table (a workspace table with a colliding name is a USER-defined physical
 /// table → keep firing) AND the receiving record variable's DECLARED type name is
-/// on the `VIRTUAL_SYSTEM_TABLES` allowlist. The variable lookup mirrors
+/// on the `VIRTUAL_SYSTEM_TABLES` allowlist, without a namespace or with one that
+/// is `System` or starts with `System.`. The variable lookup mirrors
 /// `describe_table`'s tier-2 (case-insensitive name match on the routine's record
 /// variables). When unsure (resolved table, unknown variable, no declared type,
 /// unlisted name) returns `false` — the detectors keep firing.
@@ -2353,7 +2354,14 @@ pub(crate) fn op_targets_virtual_system_table(
         .iter()
         .find(|v| v.name.fold_identifier() == lc)
         .and_then(|v| v.table_name.as_deref())
-        .is_some_and(is_virtual_system_table)
+        .is_some_and(|written| match namespaced_key(written) {
+            None => is_virtual_system_table(written),
+            // Another namespace's `Field` is no table of the platform's (ENG-1328). `System` is
+            // Microsoft's, so a table of one's own is not expected there.
+            Some(key) => (key.split_once(NAMESPACE_END)).is_some_and(|(namespace, name)| {
+                namespace.split('.').next() == Some("system") && is_virtual_system_table(name)
+            }),
+        })
 }
 
 /// G-1 (docs/engine-gaps.md): a `Next` op that IS the `until …` terminator of its
