@@ -822,7 +822,9 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
 - For `Client.Send` the reported method is `Send`: al-sem doesn't read the method set in the request, so a rule on `Post`
   doesn't see such a request (ENG-1292).
 - `alsem digest` and `alsem explain` left such a farther call out too when its URL was another one. They list it
-  now if it stands in your own code. A farther call with the same method and another URL can still be missing there.
+  now if it stands in your own code, so the number of HTTP places in `explain` and of effects in `digest` can go up. A
+  farther call with the same method and another URL is listed when it is certain and the nearer one only possible;
+  otherwise it can still be missing there.
 - `alsem analyze` with the detector `d47-io-unsafe-txn` (off by default) can report more: it now sees a `Post` before a
   `Commit()` that a nearer `Get` hid.
 - The file that `alsem fingerprint` writes can hold more inherited HTTP entries for a routine: one per method, and per how
