@@ -33,7 +33,7 @@ run() { # <call> <workers>
   if [ "$call" = diff ]; then
     args=(impact "$WS" --diff "$DIFF" --diff-root "$TOP" --format json)
   else
-    args=(impact "$WS" --base bc3ccb18~5 --no-tests --format json)
+    args=(impact "$WS" --base HEAD~5 --no-tests --format json)
   fi
   # stdout to its own file (timeit's log takes stderr only, so the JSON stays clean).
   AL_SEM_REACH_WORKERS=$w ALSEM_TRACE=1 ALSEM_TRACE_FILE="$S/trace-$call-w$w.json" \
