@@ -158,7 +158,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// namespace A, so a routine's effects may grow or shrink and its coverage may become partial.
 /// 48 (ENG-809): a routine has an inherited HTTP fact per method, so a call that a nearer one with
 /// another method hid is read too, and a routine may gain the key `HTTP|`.
-pub const SUMMARY_SCHEMA: u32 = 48;
+/// 49 (ENG-1315): a check on a `RecordRef`'s table compares numbers, so an effect behind one that was
+/// taken for dead may stay.
+pub const SUMMARY_SCHEMA: u32 = 49;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

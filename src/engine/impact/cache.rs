@@ -94,11 +94,14 @@ impl KeyParts {
     /// commit, the summary schema and the extraction scheme, each length-prefixed.
     #[must_use]
     pub fn key(&self) -> String {
-        self.key_with(crate::snapshot::cache::EXTRACTION_SCHEME)
+        self.key_with(
+            crate::snapshot::cache::EXTRACTION_SCHEME,
+            super::keys::SUMMARY_SCHEMA,
+        )
     }
 
-    /// `scheme` is the version of the AL made for a runtime package.
-    pub(super) fn key_with(&self, scheme: u32) -> String {
+    /// `scheme` is the version of the AL made for a runtime package, `summary` the summaries'.
+    pub(super) fn key_with(&self, scheme: u32, summary: u32) -> String {
         let mut h = blake3::Hasher::new();
         let mut part = |s: &str| {
             h.update(&(s.len() as u64).to_le_bytes());
@@ -116,7 +119,7 @@ impl KeyParts {
         part(&crate::engine::gate::version::driver_version());
         part(env!("CARGO_PKG_VERSION"));
         part(crate::engine::gate::cache_prune::CACHE_VERSION_GRAMMAR);
-        part(&super::keys::SUMMARY_SCHEMA.to_string());
+        part(&summary.to_string());
         part(&scheme.to_string());
         h.finalize().to_hex().to_string()
     }

@@ -318,6 +318,7 @@ pub(crate) struct FlowSites {
     /// Publisher -> its loaded subscribers.
     subscribers: HashMap<usize, Vec<usize>>,
     table_names: HashMap<Box<str>, Arc<str>>,
+    numbers: TableNumbers,
     /// Object id -> `SingleInstance`.
     single_instance: HashMap<Box<str>, bool>,
     /// Objects whose instance escapes (`this`/`CurrCodeunit` passed on).
@@ -836,6 +837,7 @@ impl FlowSites {
             builtin_sites: owned(builtin_sites),
             subscribers,
             table_names,
+            numbers: TableNumbers::of(model),
             single_instance,
             self_escapes: escaping.map(|r| r.object_id.as_str().into()).collect(),
             in_place,
@@ -1058,7 +1060,7 @@ impl<'a> RecRefFlow<'a> {
         let cs = &self.routines[i].call_sites[ci];
         conds.into_iter().all(|c| {
             let held = self.tables_at(i, cs, &lc(&c.0), params, globals);
-            cond_holds(&held, c)
+            cond_holds(&held, c, &self.numbers)
         })
     }
 
@@ -1618,7 +1620,7 @@ impl<'a> RecRefFlow<'a> {
     ) -> bool {
         conds
             .iter()
-            .all(|c| cond_holds(&self.val_of_text(i, vals, globals, &c.0), c))
+            .all(|c| cond_holds(&self.val_of_text(i, vals, globals, &c.0), c, &self.numbers))
     }
 
     /// What the variable passed at position `k` of call site `ci` of `i` may
@@ -1824,6 +1826,10 @@ impl<'a> RecRefFlow<'a> {
     /// ENG-159: the record built-ins some table of the model declares as a procedure.
     pub(crate) fn shadowed(&self) -> &crate::program::model::recref_alias::ShadowedBuiltins {
         &self.shadowed
+    }
+
+    pub(crate) fn numbers(&self) -> &TableNumbers {
+        &self.numbers
     }
 
     pub(crate) fn routine(&self, i: usize) -> &'a ModelRoutine {
@@ -2528,15 +2534,91 @@ fn reaches(q: Option<(u32, u32)>, p: (u32, u32)) -> bool {
 }
 
 /// Whether a condition passes on some table of `held`.
-fn cond_holds(held: &Val, (_, must_in, tables): &Cond) -> bool {
+fn cond_holds(held: &Val, (_, must_in, tables): &Cond, numbers: &TableNumbers) -> bool {
     held.as_ref()
-        .is_none_or(|h| h.iter().any(|t| may_pass(t, *must_in, tables)))
+        .is_none_or(|h| h.iter().any(|t| may_pass(t, *must_in, tables, numbers)))
+}
+
+/// ENG-1315: the loaded tables' numbers by folded last name, each with its folded namespace (`None`:
+/// not known). A check compares numbers, and a table moved to another app keeps its number there under
+/// another namespace or name, so a name alone never says "another table". The `bool`: whether the
+/// whole name surely means this table, not one of an app that isn't loaded.
+pub(crate) struct TableNumbers {
+    by_name: HashMap<String, Vec<(Option<String>, i64, bool)>>,
+    /// [`Model::has_every_app`].
+    has_every_app: bool,
+}
+
+impl TableNumbers {
+    fn of(model: &Model) -> TableNumbers {
+        let scope = model.table_scope.as_deref();
+        let mut out: HashMap<String, Vec<_>> = HashMap::new();
+        for t in (model.workspace.tables.iter()).filter(|t| !t.is_extension_stub) {
+            let namespace = scope
+                .and_then(|s| s.namespace_of(&t.id))
+                .map(str::to_string);
+            let of_name = out.entry(t.name.fold_identifier()).or_default();
+            let sure = scope.is_none_or(|s| s.surely_named_everywhere(&t.id));
+            of_name.push((namespace, t.table_number, sure));
+        }
+        TableNumbers {
+            by_name: out,
+            has_every_app: model.has_every_app(),
+        }
+    }
+
+    /// The numbers of the loaded tables that `name`, in [`same_table`]'s form, may mean; `None` where
+    /// a whole name may mean a table that isn't loaded. A lone name's file may have a `using` that
+    /// decides it, which isn't known here: the loaded tables of the name count.
+    fn of_name(&self, name: &str) -> Option<HashSet<i64>> {
+        let lone = !name.contains(NAMESPACE_END);
+        let named = |namespace: Option<&str>, last: &str| -> Vec<Option<i64>> {
+            (self.by_name.get(last).into_iter().flatten())
+                .filter(|(own, _, _)| match (own, namespace) {
+                    (Some(own), Some(written)) => own == written,
+                    _ => true,
+                })
+                .map(|(_, n, sure)| (lone || *sure).then_some(*n))
+                .collect()
+        };
+        let whole = |(namespace, last): (&str, &str)| named(Some(namespace), last);
+        match name.strip_prefix(NAMESPACE_END) {
+            // The declaration's quotes are lost: this may be the missing app's table `"Mill.Crate"`.
+            Some(_) if !self.has_every_app => None,
+            Some(dotted) => (named(None, dotted).into_iter())
+                .chain(dotted.rsplit_once('.').into_iter().flat_map(whole))
+                .collect(),
+            None => (name.split_once(NAMESPACE_END))
+                .map_or_else(|| named(None, name), whole)
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// Whether two different names mean tables of different numbers. With a namespace written on either
+    /// side a table of each must be loaded; two lone names differ unless loaded tables share a number.
+    /// `a` may be `""`, no table ([`Atom::Unset`]): its number is no table's.
+    fn differ(&self, a: &str, b: &str) -> bool {
+        if a.is_empty() {
+            return true;
+        }
+        let lone = !a.contains(NAMESPACE_END) && !b.contains(NAMESPACE_END);
+        let (Some(a), Some(b)) = (self.of_name(a), self.of_name(b)) else {
+            return false;
+        };
+        (lone || !a.is_empty() && !b.is_empty()) && a.is_disjoint(&b)
+    }
 }
 
 /// Whether a check that its table is (or is not) one of `tables` may pass on `held`.
-pub(crate) fn may_pass(held: &str, must_be_in: bool, tables: &[String]) -> bool {
+pub(crate) fn may_pass(
+    held: &str,
+    must_be_in: bool,
+    tables: &[String],
+    numbers: &TableNumbers,
+) -> bool {
     if must_be_in {
-        tables.iter().any(|t| same_table(held, t) != Some(false))
+        (tables.iter()).any(|t| same_table(held, t) != Some(false) || !numbers.differ(held, t))
     } else {
         !tables.iter().any(|t| same_table(held, t) == Some(true))
     }
@@ -2545,7 +2627,8 @@ pub(crate) fn may_pass(held: &str, must_be_in: bool, tables: &[String]) -> bool 
 /// ENG-1302: whether the table a RecordRef holds is the one a check names, both folded, a written
 /// namespace in front of [`NAMESPACE_END`]. `None`: not known.
 ///
-/// AL writes a namespace in full (AL0791), so two different whole names are two tables. Two equal ones
+/// AL writes a namespace in full (AL0791), so two different whole names are two declarations; whether
+/// their numbers differ too is [`TableNumbers::differ`]'s to say. Two equal ones
 /// may be: two dependencies that don't know each other may each have `Mill.Crate` (alc 18.0.41 accepts
 /// it), and an app between them hands the record of the one to the check of the other. Two names
 /// without a namespace are compared as they are. With one on one side only, the same last name may be

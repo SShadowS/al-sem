@@ -346,6 +346,36 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Fixed (ENG-1315: a table that moved to another app keeps its number)
+
+- A check such as `if R.Number <> Database::Mill.Basket then exit;` compares table numbers. A table that moved to another
+  app (`ObsoleteState = Moved`) keeps its number there, under another namespace and perhaps another name. `alsem` compared
+  the names and took them for two tables, so `prove` could say `no` for code that runs. It now compares the numbers, where
+  both tables are loaded. Between names with a namespace the fault came with ENG-1302 and was never released; between names
+  without one, where the move also changed the name, 3.1.0 has it too.
+- With a namespace on either side, a check now rules a table out only when both tables are loaded and each name written
+  with a namespace surely means its table. While an app isn't loaded, such a name surely means only a table that every build
+  has, and only when each app that misses something has that table itself or depends directly on its app. Where that fails,
+  `prove` says `yes` or `unknown` for code that the check may skip. Load all packages to get the `no`.
+- While an app isn't loaded, a record declared as `Mill.Crate` may also be of a table whose own name is `"Mill.Crate"`, so
+  such a check doesn't rule its table out either. And `Database::Crate` handed on as a number, or compared with one, then
+  has no known number: its `using` may mean the missing app's table. `prove` could say `no` there for code that runs. The
+  same holds with `--single-app`, which reads the tables of your own app only.
+- `writes-table` got a quick `no` where each table read of the asked name or number is `TableType = Temporary`. An app that
+  isn't loaded, or that `--single-app` leaves out, may have a stored table of the name, or of the number when the table has
+  moved there. The quick `no`, by name or by number, now needs every app. Without them the answer can be `unknown`, also
+  when only the platform's `System` package is missing. A package that is older than the needed version, or whose symbols
+  can't be read, counts as missing. A table marked as moved or removed, in any build, gets no quick `no` either: the app
+  it moved to may need yours, and then nothing says that it is missing. Where al-sem can't tell (its `Access` differs
+  between builds, or its text was rebuilt from a package's symbols), the table counts as marked.
+- Known limit: a name without a namespace stands for the loaded object of that name, also where a `using` means one in an
+  app that isn't loaded or that `--single-app` leaves out: in a record's type, `TableNo`, `SourceTable`, `extends`,
+  `RecordRef.Open`, `Codeunit.Run`, a check on a `RecordRef`'s number, a table event's subscriber and the setup of global
+  triggers. The same goes for the number of a table of ours that moved to such an app (`RecordRef.Open(50710)`), and for a
+  loaded table whose package is older than the needed version. `prove` can then say `no` for code that runs, as in 3.1.0
+  (ENG-1316). What a routine does is judged without the apps in `.alpackages` that the project doesn't need, also where one
+  has a table of the same name; only the `callers-` questions see their calls.
+
 ### Changed (ENG-1302: an object named with its namespace is the one of that namespace)
 
 - `Codeunit::Mill.Crane`, `Page::Mill.Board`, `Database::Mill.Crate` and `part(Sub; Mill.Board)` are now read with their
@@ -360,8 +390,8 @@ line says so where it was not asked, or where it answered right.
   isn't loaded or isn't surely the one meant, the link is a candidate (`linked-page-not-resolved`,
   `namespace-not-decided`) instead of a reference to a field of another page's table, as in 3.1.0.
 - A check on the table a `RecordRef` or a `Variant` holds (`if R.Number <> Database::Mill.Crate then exit;`) compares
-  whole names when both have a namespace: two different ones are two tables. Two equal ones may still be two tables,
-  since two apps that don't know each other may each have a `Mill.Crate`. With a namespace on one side only, it may be
+  whole names when both have a namespace: two different ones are two tables where their numbers differ (ENG-1315). Two
+  equal ones may still be two tables, since two apps that don't know each other may each have a `Mill.Crate`. With a namespace on one side only, it may be
   the same table or another. In both cases `prove` counts the code on either side of the check as code that may run. In
   3.1.0 a record declared with its namespace and a check written without one were two different tables.
 - A table's number that is handed on as a value and written with its namespace is no longer told apart from others.
@@ -2528,8 +2558,8 @@ ends, and shows what both clients printed.
 ### Fixed (ENG-1047: writes to a table declared `TableType = Temporary`)
 
 - Such a write never reaches the database, also through a `RecordRef` whose table is not known, so the
-  answer can be `no`. This needs every loaded declaration of the table to say so in every build. A
-  declaration that is missing or cannot be read changes nothing.
+  answer can be `no`. This needs every app loaded, a table that isn't marked as moved or removed
+  (ENG-1315), and every declaration of the table to say so in every build.
 
 ### Fixed (ENG-1026: a call with an `#if` inside it)
 

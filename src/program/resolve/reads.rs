@@ -189,14 +189,16 @@ pub trait GraphReads {
 /// dependency's `Internal` one, and in a build without ours the name is the other app's. Where none is
 /// missing, the loaded objects of the name decide.
 pub fn surely_names(from: AppRef, o: &ObjectNode, graph: &dyn GraphReads) -> bool {
-    let every_build_has_it = || {
-        let more = o.namespaces.as_deref();
-        // Copies in `#if` arms that differ in `ObsoleteState` are one node (`seen_in_some_builds`).
-        o.presence.is_empty()
-            && !o.obsolete_gone
-            && more.is_none_or(|n| n.other_names.is_empty() && !n.seen_in_some_builds)
-    };
-    (o.id.app == from && every_build_has_it()) || graph.closure_complete(from)
+    (o.id.app == from && every_build_has_it(o)) || graph.closure_complete(from)
+}
+
+/// Whether `o` stands in every build under this name and isn't `Moved` or `Removed`.
+pub fn every_build_has_it(o: &ObjectNode) -> bool {
+    let more = o.namespaces.as_deref();
+    // Copies in `#if` arms that differ in `ObsoleteState` are one node (`seen_in_some_builds`).
+    o.presence.is_empty()
+        && !o.obsolete_gone
+        && more.is_none_or(|n| n.other_names.is_empty() && !n.seen_in_some_builds)
 }
 
 /// The [`ResolveIndex`] reads of call-site resolution: its accessors, one for

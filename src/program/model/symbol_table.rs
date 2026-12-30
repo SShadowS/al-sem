@@ -421,6 +421,10 @@ pub struct TableScope {
     /// ENG-1302: an app's guid, where an app of its closure isn't loaded → the tables (model table
     /// ids) and pages (model ids) that a namespace and name in its code surely mean (`reads::surely_names`).
     surely_named: HashMap<String, std::collections::HashSet<String>>,
+    /// ENG-1315: the tables (model table ids) that not every build has under one name and namespace.
+    varying: std::collections::HashSet<String>,
+    /// ENG-1315: the tables (model table ids) that some build marks `Moved` or `Removed`, or may.
+    maybe_gone: std::collections::HashSet<String>,
 }
 
 /// Stands for a namespace that isn't known; no AL namespace is written so.
@@ -544,6 +548,8 @@ impl TableScope {
             }
         }
         let mut namespaces: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        let mut varying = std::collections::HashSet::new();
+        let mut maybe_gone = std::collections::HashSet::new();
         for o in graph.objects.iter() {
             let app = &graph.apps.resolve(o.id.app).guid;
             let mut sure = (surely_named.get_mut(app))
@@ -560,6 +566,16 @@ impl TableScope {
                 if let Some(sure) = &mut sure {
                     sure.insert(id.clone());
                 }
+                if o.own_namespace().is_none()
+                    || !crate::program::resolve::reads::every_build_has_it(o)
+                {
+                    varying.insert(id.clone());
+                }
+                if o.obsolete_gone
+                    || (o.namespaces.as_deref()).is_some_and(|n| n.seen_in_some_builds)
+                {
+                    maybe_gone.insert(id.clone());
+                }
                 let own = (o.own_namespace())
                     .map_or_else(|| NAMESPACE_NOT_KNOWN.to_string(), |n| n.fold_identifier());
                 namespaces.entry(id).or_default().insert(own);
@@ -575,12 +591,40 @@ impl TableScope {
             rival_procedures,
             namespaces,
             surely_named,
+            varying,
+            maybe_gone,
         }
     }
 
     /// ENG-1302: `reads::surely_names` for a table or page by its model id.
     pub(crate) fn surely_names(&self, from: &str, id: &str) -> bool {
         (self.surely_named.get(from)).is_none_or(|sure| sure.contains(id))
+    }
+
+    /// ENG-1315: whether the whole name of the table `id` surely means it in the code of every app. While
+    /// an app is missing, a writer must have the table itself or declare its app: the compiler refuses a
+    /// second table of the whole name in an app it may name (AL0197, AL0275). It may pass over an
+    /// `Internal` one, and an app that doesn't declare the table's may mean the missing app's.
+    pub(crate) fn surely_named_everywhere(&self, id: &str) -> bool {
+        let app = id.split_once("/table/").map_or("", |(app, _)| app);
+        self.surely_named.iter().all(|(from, _)| {
+            !self.varying.contains(id)
+                && (from == app
+                    || !self.internal.contains(id)
+                        && self.direct.get(from).is_some_and(|d| d.contains(app)))
+        })
+    }
+
+    /// ENG-1315: whether a build may mark the table with the model table id `id` as `Moved` or `Removed`.
+    pub(crate) fn may_be_gone(&self, id: &str) -> bool {
+        self.maybe_gone.contains(id)
+    }
+
+    /// ENG-1315: the folded namespace of the table with the model table id `id`; `None`: not known.
+    pub(crate) fn namespace_of(&self, id: &str) -> Option<&str> {
+        let mut own = self.namespaces.get(id)?.iter();
+        let one = own.next().filter(|_| own.next().is_none())?;
+        (one != NAMESPACE_NOT_KNOWN).then_some(one.as_str())
     }
 
     /// ENG-1302: whether `table`, found for a name in code of app `from`, surely is the one in the
@@ -655,7 +699,7 @@ impl TableScope {
     /// gone ids), for a comparison of two models (the session tests).
     #[must_use]
     #[allow(clippy::type_complexity)]
-    pub fn sorted(&self) -> [Vec<(&str, Vec<&str>)>; 9] {
+    pub fn sorted(&self) -> [Vec<(&str, Vec<&str>)>; 11] {
         fn order(m: &HashMap<String, std::collections::HashSet<String>>) -> Vec<(&str, Vec<&str>)> {
             let mut v: Vec<(&str, Vec<&str>)> = m
                 .iter()
@@ -687,6 +731,8 @@ impl TableScope {
             order(&self.rival_procedures),
             order(&self.namespaces),
             order(&self.surely_named),
+            set("varying", &self.varying),
+            set("maybe_gone", &self.maybe_gone),
         ]
     }
 
@@ -714,6 +760,8 @@ impl TableScope {
             rival_procedures: HashMap::new(),
             namespaces: HashMap::new(),
             surely_named: HashMap::new(),
+            varying: std::collections::HashSet::new(),
+            maybe_gone: std::collections::HashSet::new(),
         }
     }
 }
