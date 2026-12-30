@@ -50,7 +50,8 @@ pub(crate) use seam::parse_package;
 /// 20: ENG-1226's `ObjectDecl::expression_divides`.
 /// 21: ENG-1201's `ObjectDecl::extends_namespace_in_some_builds` and `other_names`, and ENG-1285's
 /// `namespace_with_the_file`.
-pub(crate) const IR_FORMAT: u32 = 21;
+/// 22: ENG-1302's namespace in `ExprKind::DatabaseReference` and `PageControl::target_namespace`.
+pub(crate) const IR_FORMAT: u32 = 22;
 
 /// One process's IR cache: where it lives, whether it reads and writes, and its counters.
 pub struct IrCache {

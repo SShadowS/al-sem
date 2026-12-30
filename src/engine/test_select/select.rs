@@ -1286,6 +1286,7 @@ mod tests {
             target: ObjectRef::Name {
                 raw: "CDO.Editor".into(),
                 normalized_lc: "cdo.editor".into(),
+                namespace: None,
             },
         }];
         let get_body = w.rtn(&mgt, "GetBody");
@@ -1355,6 +1356,7 @@ mod tests {
             target: ObjectRef::Name {
                 raw: "CDO.Editor".into(),
                 normalized_lc: "cdo.editor".into(),
+                namespace: None,
             },
         }];
         let open = w.rtn_with(&rep, "OnOpenPage", |r| {

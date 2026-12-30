@@ -1093,11 +1093,15 @@ impl<'a> SpineCtx<'a> {
             target_ref =
                 crate::program::resolve::extract::positive_object_id(n).map(|id| id.to_string());
         } else if let Some(&first) = args.first()
-            && let ExprKind::DatabaseReference(text) = &self.file.ir.expr(first).kind
+            && let ExprKind::DatabaseReference(text, namespace) = &self.file.ir.expr(first).kind
             && let Some((_, tn)) = text.split_once("::")
         {
             let tn = tn.trim();
-            if tn.starts_with('"') {
+            if let Some(namespace) = namespace {
+                // ENG-1302: whole, so it is not taken for the model's object of the last name.
+                target_ref = Some(format!("{}.{tn}", namespace.0));
+                target_is_name = true;
+            } else if tn.starts_with('"') {
                 // The LOGICAL name, as the model's object names (#240).
                 target_ref = Some(super::scope::unescape_al_identifier(&strip_quote_chars(tn)));
                 target_is_name = true;
@@ -2262,7 +2266,7 @@ impl<'a> SpineCtx<'a> {
             }
             // `Keyword::Name` (database_reference): the object-type keyword is excluded,
             // but an UNQUOTED table_name identifier is a value ref.
-            DatabaseReference(text) => {
+            DatabaseReference(text, _) => {
                 if let Some(last) = text.rsplit("::").next() {
                     let t = last.trim();
                     if !t.starts_with('"') {
@@ -2495,7 +2499,7 @@ fn expression_info(file: &AlFile, source: &str, eid: ExprId) -> PExpressionInfo 
             value = Some(m);
             "qualified_enum_value"
         }
-        DatabaseReference(t) => {
+        DatabaseReference(t, _) => {
             if let Some((kw, tn)) = t.split_once("::") {
                 qualifier = Some(kw.trim().into());
                 let m = strip_q(tn.trim());
@@ -3172,9 +3176,10 @@ impl<'a> IrCfn<'a> {
     }
 
     /// G33: the logical table name (folded) of a `Database::"T"` / `Database::T`
-    /// pattern, or `None` for any other pattern (a number included).
+    /// pattern, or `None` for any other pattern (a number included). A name written with its
+    /// namespace carries it in front ([`super::features::NAMESPACE_END`], ENG-1302).
     fn database_table(&self, e: ExprId) -> Option<String> {
-        let ExprKind::DatabaseReference(text) = &self.ir().expr(e).kind else {
+        let ExprKind::DatabaseReference(text, namespace) = &self.ir().expr(e).kind else {
             return None;
         };
         let (kw, name) = text.split_once("::")?;
@@ -3186,7 +3191,14 @@ impl<'a> IrCfn<'a> {
             return None;
         }
         let logical = super::scope::unescape_al_identifier(&strip_quote_chars(name));
-        Some(logical.fold_identifier())
+        let name = logical.fold_identifier();
+        Some(match namespace {
+            Some(n) => {
+                let end = super::features::NAMESPACE_END;
+                format!("{}{end}{name}", n.0.fold_identifier())
+            }
+            None => name,
+        })
     }
 
     /// r3 E1: the name of a bare identifier (quoted or not, through
@@ -4528,14 +4540,36 @@ pub fn project_routine_features_ir_with(
 /// `Record "Sales Header"` / `Record Customer temporary`). None if not a record /
 /// no subtype. A quoted name is returned by its LOGICAL name (#240): an escaped
 /// `""` does not end the name and is one `"` (`Record "A ""B"" C"` -> `A "B" C`).
+/// A name with its namespace is returned whole, as it is written (`Harbour."Sales Line"`,
+/// `"Harbour".Crate`, ENG-1302), without the white space, comments and directive lines that AL
+/// allows around its dots.
 pub(crate) fn parse_record_table_name(ty: &str) -> Option<String> {
     let t = ty.trim();
     if !is_record_type_str(t) {
         return None;
     }
-    let rest = t[6..].trim_start();
+    let mut rest = t[6..].trim_start();
+    // A comment may hold a dot or a quote.
+    let clean;
+    if (rest.lines()).any(|l| l.trim_start().fold_identifier().starts_with("#if")) {
+        // The builds name different tables.
+        return None;
+    }
+    if rest.contains("/*") || rest.contains("//") || rest.contains('\n') {
+        clean = crate::program::model::table_relation::strip_comments_and_directives(rest);
+        rest = clean.trim();
+    }
     if rest.is_empty() {
         return None;
+    }
+    let mut whole = crate::program::resolve::receiver::strip_trailing_temporary(rest);
+    if super::features::namespaced_key(&whole).is_some() {
+        let mut quoted = false;
+        whole.retain(|c| {
+            quoted ^= c == '"';
+            quoted || !c.is_whitespace()
+        });
+        return Some(whole);
     }
     if let Some(after) = rest.strip_prefix('"') {
         let bytes = after.as_bytes();
@@ -5670,7 +5704,7 @@ fn ir_attr_arg(file: &AlFile, eid: ExprId, source: &str) -> serde_json::Value {
         ExprKind::Identifier(_) if e.origin.kind_text() == "identifier" => "identifier",
         ExprKind::QuotedIdentifier(_) => "quoted_identifier",
         ExprKind::QualifiedEnum { .. } => "qualified_enum_value",
-        ExprKind::DatabaseReference(_) => "database_reference",
+        ExprKind::DatabaseReference(..) => "database_reference",
         ExprKind::Member { .. } => "member_expression",
         _ => "unknown",
     };
@@ -5695,7 +5729,7 @@ fn ir_attr_arg(file: &AlFile, eid: ExprId, source: &str) -> serde_json::Value {
             }
         }
         "database_reference" => {
-            if let ExprKind::DatabaseReference(t) = &e.kind
+            if let ExprKind::DatabaseReference(t, _) = &e.kind
                 && let Some((kw, tn)) = t.split_once("::")
             {
                 let m = strip(tn);
@@ -5934,6 +5968,27 @@ pub fn ir_routine_kind(routine: &RoutineDecl) -> &'static str {
         "trigger"
     } else {
         "procedure"
+    }
+}
+
+#[cfg(test)]
+mod record_table_name_tests {
+    /// Break: clean a text with `#if` too, and the first arm's table is it in every build.
+    #[test]
+    fn a_table_is_named_only_where_every_build_names_it() {
+        for (ty, want) in [
+            (
+                "Record Mill . /* a.b */ \"No. Crate\"",
+                Some("Mill.\"No. Crate\""),
+            ),
+            ("Record Mill.\n// c\nCrate temporary", Some("Mill.Crate")),
+            ("Record Crate /* v1.2 */ temporary", Some("Crate")),
+            ("Record \n#if X\n    Crate\n#else\n    Sack", None),
+            ("Record Mill.\n#if X\n    Crate\n#else\n    Sack", None),
+        ] {
+            let name = super::parse_record_table_name(ty);
+            assert_eq!(name.as_deref(), want, "{ty}");
+        }
     }
 }
 

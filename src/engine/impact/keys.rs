@@ -154,7 +154,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 46 (ENG-848): the `Rec` of a page with `SourceTableTemporary` is temporary in a call of its table's
 /// procedure too, and not known where the procedure may declare its own, so a routine's effects may
 /// shrink or grow.
-pub const SUMMARY_SCHEMA: u32 = 46;
+/// 47 (ENG-1302):`Codeunit::A.X` and the like name X only when it is surely in the
+/// namespace A, so a routine's effects may grow or shrink and its coverage may become partial.
+pub const SUMMARY_SCHEMA: u32 = 47;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

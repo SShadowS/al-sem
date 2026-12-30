@@ -470,10 +470,15 @@ fn write_object_ref(h: &mut Hasher, r: &ObjectRef) {
             write_tag(h, 0);
             write_i64(h, *n);
         }
-        ObjectRef::Name { raw, normalized_lc } => {
+        ObjectRef::Name {
+            raw,
+            normalized_lc,
+            namespace,
+        } => {
             write_tag(h, 1);
             write_str(h, raw);
             write_str(h, normalized_lc);
+            write_opt_str(h, namespace);
         }
     }
 }
@@ -980,6 +985,9 @@ page 50100 "Card"
 }
 "#;
         assert_ne!(fp(base), fp(variant));
+        // ENG-1302: the same name in a namespace is another page.
+        let elsewhere = variant.replace("; \"Sales", "; Mill.\"Sales");
+        assert_ne!(fp(variant), fp(&elsewhere));
     }
 
     // ── item 2.9: fields (added + type changed) ───────────────────────────

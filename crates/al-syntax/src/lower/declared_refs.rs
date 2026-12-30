@@ -339,12 +339,17 @@ impl<'s> Walk<'s> {
             return Box::default();
         };
         if matches!(l.kind(), RawKind::PartSection | RawKind::PreprocSplitPart) {
-            // A split part: one target per arm. A qualified source (`KA.P`, grammar
-            // 3752d75d) names the page by its last segment, as `reference_name` reads it.
+            // A split part: one target per arm, as written, its namespace included (ENG-1302).
             return l
                 .children_by_field(FieldName::Source)
                 .into_iter()
-                .map(|s| super::reference_name(s, self.source).into())
+                .map(|s| match super::name_segments(s).as_slice() {
+                    [] => self.raw(s),
+                    parts => {
+                        let parts: Vec<_> = parts.iter().map(|p| self.raw(*p)).collect();
+                        parts.join(".").into()
+                    }
+                })
                 .collect();
         }
         let members: Vec<RawNode> = l

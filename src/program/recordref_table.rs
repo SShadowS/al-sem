@@ -39,8 +39,13 @@ use al_syntax::ir::{AlFile, BlockId, BlockItem, ExprId, ExprKind, Literal, Routi
 /// One way a RecordRef is bound to a table.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Binding {
-    /// `Open(<literal>)`: the table's name (unquoted) or number.
-    Table { reference: String, is_name: bool },
+    /// `Open(<literal>)`: the table's name (unquoted) or number, and the namespace written before
+    /// the name (ENG-1302).
+    Table {
+        reference: String,
+        is_name: bool,
+        namespace: Option<String>,
+    },
     /// `GetTable(<variable>)`: the record variable's name (unquoted), or
     /// `Rec`/`xRec`.
     GetTable(String),
@@ -262,7 +267,8 @@ impl Walk<'_> {
 /// `Database::"T"`, `Database::T`, `Database::<n>` or a positive integer.
 fn table_literal(file: &AlFile, e: ExprId) -> Option<Binding> {
     match &file.ir.expr(e).kind {
-        ExprKind::DatabaseReference(text) => {
+        ExprKind::DatabaseReference(text, namespace) => {
+            let namespace = namespace.as_ref().map(|n| n.0.clone());
             let (kind, rest) = text.split_once("::")?;
             if !kind.trim().eq_ignore_ascii_case("database") {
                 return None;
@@ -274,16 +280,19 @@ fn table_literal(file: &AlFile, e: ExprId) -> Option<Binding> {
                 Some(Binding::Table {
                     reference: name,
                     is_name: true,
+                    namespace,
                 })
             } else if let Ok(n) = rest.parse::<i64>() {
                 (n > 0).then(|| Binding::Table {
                     reference: n.to_string(),
                     is_name: false,
+                    namespace,
                 })
             } else {
                 Some(Binding::Table {
                     reference: rest.to_string(),
                     is_name: true,
+                    namespace,
                 })
             }
         }
@@ -292,6 +301,7 @@ fn table_literal(file: &AlFile, e: ExprId) -> Option<Binding> {
             (n > 0).then(|| Binding::Table {
                 reference: n.to_string(),
                 is_name: false,
+                namespace: None,
             })
         }
         _ => None,
@@ -509,6 +519,7 @@ mod tests {
         Binding::Table {
             reference: name.to_string(),
             is_name: true,
+            namespace: None,
         }
     }
 
@@ -528,7 +539,8 @@ mod tests {
             bindings("R.Open(18);"),
             Some(vec![Binding::Table {
                 reference: "18".into(),
-                is_name: false
+                is_name: false,
+                namespace: None,
             }])
         );
         // A field read through the reference does not rebind it.

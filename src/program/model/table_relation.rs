@@ -96,7 +96,7 @@ pub fn read_relation(text: &str) -> Relation {
 
 /// `text` with every comment and every preprocessor directive line removed,
 /// quotes (`"…"`, `'…'`) respected.
-fn strip_comments_and_directives(text: &str) -> String {
+pub(crate) fn strip_comments_and_directives(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut quote: Option<char> = None;

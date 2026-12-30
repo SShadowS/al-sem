@@ -1521,6 +1521,14 @@ impl ValueLabel {
                 Some(ValueLabel::Qualified { path, member })
             }
             // `Database::18` is the number itself; `Page::X`, `Codeunit::X` … are no table's.
+            // ENG-1302: the member of `Database::Harbour.Crate` is only the last name, which a
+            // table of another namespace may have too: no label, so any value.
+            "database_reference"
+                if (info.text.split_once("::"))
+                    .is_some_and(|(_, name)| namespaced_key(name).is_some()) =>
+            {
+                None
+            }
             "database_reference" if info.qualifier.as_deref()?.eq_fold_identifier("database") => {
                 let name = info.member.as_deref()?.trim();
                 match name.parse::<i64>() {
@@ -1531,6 +1539,24 @@ impl ValueLabel {
             _ => None,
         }
     }
+}
+
+/// A name as it is written with its namespace (`Harbour."No. Series"`), in the form a check's table
+/// has ([`NAMESPACE_END`]). `None`: no namespace, so no dot outside quotes.
+pub(crate) fn namespaced_key(written: &str) -> Option<String> {
+    let (mut quoted, mut dot) = (false, None);
+    for (i, c) in written.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '.' if !quoted => dot = Some(i),
+            _ => {}
+        }
+    }
+    let dot = dot?;
+    // No part holds a dot of its own: alc refuses `namespace "Harbour.Quay"` (AL0379).
+    let namespace = split_label_path(&written[..dot])?.join(".");
+    let name = fold_label_segment(&written[dot + 1..]).unwrap_or_default();
+    Some(format!("{namespace}{NAMESPACE_END}{name}"))
 }
 
 /// One identifier of a label, unquoted (a doubled `""` inside quotes is one
@@ -1610,6 +1636,11 @@ pub enum JunctionGuards {
     /// constrained.
     Any(Vec<PConditionGuard>),
 }
+
+/// ENG-1302: ends the namespace in a checked table's name (`harbour.quay\u{1}crate` for
+/// `Database::Harbour.Quay.Crate`). No AL name holds it, so `"No. Series"` stays a plain name.
+/// `recref_flow::same_table` compares such names; `literal_lost` writes them out.
+pub(crate) const NAMESPACE_END: char = '\u{1}';
 
 /// G33: what a `case R.Number of Database::"T": …` says about the tables.
 #[derive(Debug, Clone, PartialEq, Eq)]

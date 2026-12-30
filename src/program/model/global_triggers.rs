@@ -1082,7 +1082,7 @@ fn sub_exprs(file: &AlFile, e: ExprId) -> Vec<ExprId> {
         ExprKind::Identifier(_)
         | ExprKind::QuotedIdentifier(_)
         | ExprKind::Literal(_)
-        | ExprKind::DatabaseReference(_)
+        | ExprKind::DatabaseReference(..)
         | ExprKind::Unknown => Vec::new(),
         ExprKind::Member { object, .. } => vec![*object],
         ExprKind::Call { function, args } => {
@@ -1138,7 +1138,8 @@ fn literal(file: &AlFile, e: ExprId) -> Option<TableLiteral> {
     };
     match &file.ir.expr(unparen(file, e)).kind {
         ExprKind::Literal(Literal::Int(n)) => n.trim().parse().ok().map(TableLiteral::Number),
-        ExprKind::DatabaseReference(n) => Some(name(n)),
+        // By its last name alone, as the written table of a record is (ENG-1288).
+        ExprKind::DatabaseReference(n, _) => Some(name(n)),
         ExprKind::QualifiedEnum { enum_type, value } => match &file.ir.expr(*enum_type).kind {
             ExprKind::Identifier(t) if t.eq_fold_identifier("database") => Some(name(value)),
             _ => None,

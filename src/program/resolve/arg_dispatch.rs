@@ -600,6 +600,7 @@ fn parse_generic_arg(
             let oref = ObjectRef::Name {
                 raw: name.clone(),
                 normalized_lc: name,
+                namespace: None,
             };
             resolve(ObjectKind::Enum, &oref)
         }
@@ -670,6 +671,7 @@ pub(crate) fn dispatch_canonical_type_text(
             let oref = ObjectRef::Name {
                 raw: name.clone(),
                 normalized_lc: name,
+                namespace: None,
             };
             resolve(ObjectKind::Enum, &oref)
         }
@@ -1128,7 +1130,7 @@ fn type_one_arg(
         // object's number, an Integer: Base Application's
         // `GetIntegrationTableMapping(Mapping, DATABASE::Contact)` over
         // `(…, RecordId)` / `(…, Integer)` stayed ambiguous.
-        ExprKind::DatabaseReference(text) => {
+        ExprKind::DatabaseReference(text, _) => {
             let keyword = text.split("::").next().unwrap_or("").trim();
             if [
                 "database", "table", "page", "codeunit", "report", "query", "xmlport",
@@ -1484,6 +1486,7 @@ fn type_one_arg(
                 let oref = ObjectRef::Name {
                     raw: name.clone(),
                     normalized_lc: name.fold_identifier(),
+                    namespace: None,
                 };
                 match index.resolve_object_ref(graph, from.clone(), ObjectKind::Enum, &oref) {
                     ObjectRefResolution::Unique(id) => ArgDispatchInfo {
@@ -1770,6 +1773,7 @@ fn type_call_result_arg_member(
                     let oref = ObjectRef::Name {
                         raw: n.clone(),
                         normalized_lc: n.fold_identifier(),
+                        namespace: None,
                     };
                     return match index.resolve_object_ref(
                         graph,
@@ -2246,6 +2250,7 @@ fn abi_param_canonical(
             Some(ObjectRef::Name {
                 raw: name.clone(),
                 normalized_lc: name,
+                namespace: None,
             }),
         ),
         ParsedType::EnumType { name } => (
@@ -2253,6 +2258,7 @@ fn abi_param_canonical(
             Some(ObjectRef::Name {
                 raw: name.clone(),
                 normalized_lc: name,
+                namespace: None,
             }),
         ),
         // Scalar / Framework / RecordRef / FieldRef / KeyRef / ControlAddIn /
@@ -2295,6 +2301,7 @@ fn abi_param_canonical(
         Some(ObjectRef::Name {
             raw: name.to_string(),
             normalized_lc: name.fold_identifier(),
+            namespace: None,
         })
     } else {
         p.subtype_id.map(ObjectRef::Id)

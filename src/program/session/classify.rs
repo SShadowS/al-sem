@@ -40,8 +40,9 @@ use crate::snapshot::TrustTier;
 /// its `presence`. 7 (ENG-828): a page control encodes `hidden`. 8 (ENG-631): a field encodes
 /// its `access`; (ENG-682) a query column encodes `conditional`. 9 (ENG-1187): a routine
 /// encodes whether an `#if` stands in its parameter list. 10 (ENG-1243): a routine encodes
-/// `returns_vary`. 11 (ENG-1201): an object encodes its `namespaces`.
-pub const DECL_PROJECTION_VERSION: u32 = 11;
+/// `returns_vary`. 11 (ENG-1201): an object encodes its `namespaces`. 12 (ENG-1302): a reference
+/// encodes the namespace it is written with.
+pub const DECL_PROJECTION_VERSION: u32 = 12;
 
 /// The fields the projection leaves out, and only these: the positions of a
 /// declaration (they move with every edit above it; the location domains of
@@ -352,10 +353,15 @@ impl Classify for Access {
 impl Classify for ObjectRef {
     fn classify(&self, h: &mut ProjectionHasher) {
         match self {
-            ObjectRef::Name { raw, normalized_lc } => {
+            ObjectRef::Name {
+                raw,
+                normalized_lc,
+                namespace,
+            } => {
                 h.tag(0);
                 raw.classify(h);
                 normalized_lc.classify(h);
+                namespace.classify(h);
             }
             ObjectRef::Id(n) => {
                 h.tag(1);

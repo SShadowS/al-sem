@@ -566,7 +566,8 @@ mod tests {
                 EditableSetter::CurrPage,
                 EditableSetter::Page(ObjectRef::Name {
                     raw: "S Other".into(),
-                    normalized_lc: "s other".into()
+                    normalized_lc: "s other".into(),
+                    namespace: None,
                 }),
                 EditableSetter::Part("lines".into()),
                 EditableSetter::Unknown,

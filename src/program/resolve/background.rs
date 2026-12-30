@@ -135,9 +135,17 @@ pub enum StartTarget {
 }
 
 /// What argument `arg` of a start names. `failure`: the argument is the
-/// failure codeunit, where `0` (and an absent argument) means none.
+/// failure codeunit, where `0` (and an absent argument) means none. `surely(name, namespace)`:
+/// whether the codeunit of a name written with its namespace is surely in it (ENG-1302); if not,
+/// the start may run another one.
 #[must_use]
-pub fn start_target(file: &AlFile, args: &[ExprId], arg: usize, failure: bool) -> StartTarget {
+fn start_target(
+    file: &AlFile,
+    args: &[ExprId],
+    arg: usize,
+    failure: bool,
+    surely: &dyn Fn(&str, &str) -> bool,
+) -> StartTarget {
     let Some(&e) = args.get(arg) else {
         return if failure {
             StartTarget::None
@@ -146,7 +154,7 @@ pub fn start_target(file: &AlFile, args: &[ExprId], arg: usize, failure: bool) -
         };
     };
     match &file.ir.expr(e).kind {
-        ExprKind::DatabaseReference(text) => {
+        ExprKind::DatabaseReference(text, namespace) => {
             let Some((kind, name)) = text.split_once("::") else {
                 return StartTarget::Dynamic;
             };
@@ -154,6 +162,11 @@ pub fn start_target(file: &AlFile, args: &[ExprId], arg: usize, failure: bool) -
                 return StartTarget::Dynamic;
             }
             let name = name.trim();
+            if let Some(n) = namespace
+                && !surely(name.trim_matches('"'), &n.0)
+            {
+                return StartTarget::Dynamic;
+            }
             if let Some(q) = name.strip_prefix('"') {
                 StartTarget::Literal {
                     target_ref: q.strip_suffix('"').unwrap_or(q).to_string(),
@@ -239,16 +252,21 @@ pub fn start_targets_of_infos(
 }
 
 /// The literal codeunits a start names (codeunit argument first, then the
-/// failure codeunit), and whether any of its codeunit arguments is dynamic.
+/// failure codeunit), and whether any of its codeunit arguments is dynamic. `surely`: see
+/// [`start_target`].
 #[must_use]
 pub fn start_targets(
     s: &Starter,
     file: &AlFile,
     args: &[ExprId],
+    surely: &dyn Fn(&str, &str) -> bool,
 ) -> (Vec<(StartTarget, bool)>, bool) {
-    let mut out = vec![(start_target(file, args, s.codeunit_arg, false), false)];
+    let mut out = vec![(
+        start_target(file, args, s.codeunit_arg, false, surely),
+        false,
+    )];
     if let Some(f) = s.failure_arg {
-        out.push((start_target(file, args, f, true), true));
+        out.push((start_target(file, args, f, true, surely), true));
     }
     let dynamic = out.iter().any(|(t, _)| *t == StartTarget::Dynamic);
     out.retain(|(t, _)| matches!(t, StartTarget::Literal { .. }));

@@ -297,8 +297,8 @@ pub enum RefTarget {
     /// `V.F` in a column.
     Variable { var: Box<str>, field: Box<str> },
     /// A link's left side: field `field` of the linked page's source table.
-    /// `pages`: the part's target, or the action's `RunObject` value(s) as written
-    /// (`Page "X"`), one per `#if` arm.
+    /// `pages`: the part's target (`Harbour."X"`) or the action's `RunObject` value(s)
+    /// (`Page "X"`), as written, one per `#if` arm.
     LinkedPage {
         pages: Box<[Box<str>]>,
         field: Box<str>,
@@ -607,7 +607,10 @@ pub struct PageControl {
     /// Raw kind: `"part"` / `"systempart"` / `"usercontrol"`, or `"visibleoverride"`: a
     /// page extension's layout `modify(<name>)` that writes `Visible` (no `target`).
     pub kind: String,
+    /// The object's name, without a written namespace.
     pub target: String,
+    /// The namespace `target` is written with (`part(Sub; KA.P)`: `KA`).
+    pub target_namespace: Option<String>,
     /// `Visible = false` in every build (ENG-828: BC runs no trigger of such a part;
     /// a `Visible` expression, even one that is false, runs them).
     pub hidden: bool,
