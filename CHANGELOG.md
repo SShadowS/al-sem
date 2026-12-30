@@ -2025,9 +2025,9 @@ snapshots carry the file, so a build in one knows its commit.
 - In a small container (under 24 GB) `cdo-gate` builds its tests in two steps: the dependencies and the library first,
   then the large test binaries with one compiler at a time. Two of those at once need more memory than such a container
   has. What gets tested is the same; elsewhere nothing changes.
-- `cdo-gate` and `cdo-before-after` keep a `CARGO_BUILD_JOBS` that is smaller than the machine's entry in
+- `cdo-gate`, `cdo-before-after` and `cdo-speed` keep a `CARGO_BUILD_JOBS` that is smaller than the machine's entry in
   `scripts/timed-hosts`; before, the entry's number replaced it without a word. The gate's summary says how many jobs
-  each build used. `cdo-speed`'s own build still takes the entry's.
+  the test build used.
 - `cdo-gate`'s memory record covers the builds and the speed check too, no longer only the test phases. During the timing
   it reads only the container's figure, so that as little as possible runs beside it.
 - `land` without `TREE_SITTER_AL_PATH` takes the main checkout's `tree-sitter-al`. Before, it looked for one in the gate
@@ -2038,6 +2038,8 @@ snapshots carry the file, so a build in one knows its commit.
 - `ci-steps` and `cdo-gate` no longer set `TREE_SITTER_AL_PATH` when the grammar is in the folder that the worktrees
   share. The build finds that folder itself, and cargo took the new variable for a change: every switch between a script
   and a build by hand built al-syntax and al-sem again.
+- The speed check that `cdo-gate` starts reads the grammar from the folder `cdo-gate` found. Before, it could read the
+  main checkout's clone, which may be missing or older.
 
 ### Security (TLS-514: the privacy scan sees more kinds of names, and pull request texts)
 

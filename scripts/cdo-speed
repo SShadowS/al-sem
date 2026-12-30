@@ -89,7 +89,7 @@ rounds):
     refused before anything starts): one CDO routine per round, a different one each round
     (a resident answer is kept, so asking the same routine again measures
     nothing), asked prove may-commit, explain, digest, query effects, tests and
-    impact. Round 1 is RunReportID, the routine of the round-4 slowdown.
+    impact. Round 1 is the routine of the round-4 slowdown.
 The side order flips every round, and in the warm-up every call, so neither side
 always goes first.
 
@@ -105,8 +105,8 @@ What is judged, per call, head over base:
     CPU time at most WARM_CPU_LIMIT, and
     wall time at most WARM_WALL_LIMIT: a wider limit, since a single sample's
     wall time swings on a loaded machine (up to x1.32 measured). These are the
-    parallel parts (~160 s of CPU in ~36 s of wall for the model build, ~135 s
-    in ~18 s for the test universe), so their wall time is where a change that
+    parallel parts (the model build used about x4.4 its wall time in CPU, the
+    test universe about x7.5), so their wall time is where a change that
     loses parallelism (same CPU, more wall) shows;
   peak memory: the sum of the peak RSS (VmHWM) of every server process, each
     read after every call (an engine child that exits mid-run still counts if
@@ -223,8 +223,9 @@ published master must have the same file, `cdo-gate --may-publish`), and differs
     without a judged model build, test universe or round total, and a row whose sides differ
     in the clock AND in cycles per instruction (beyond the bands above, on any pair): no
     reading can tell the machine from the change there, so run it again;
-  - a build uses the entry's number of jobs, and in a small container (scripts/mem-floor) none
-    starts beside another run's CDO hold (exit 69, not run);
+  - a build uses the entry's number of jobs, or the caller's CARGO_BUILD_JOBS when that is
+    smaller, and in a small container (scripts/mem-floor) none starts beside another run's
+    CDO hold (exit 69, not run);
   - TERM and HUP close the servers and let the gate go before the run ends (143, 129).
 There a run first removes an older result in `--out`, but not when its arguments are refused
 (exit 2, usage): then the folder is left as it was, so read the exit code first.
@@ -269,10 +270,10 @@ WARM_WALL_LIMIT = 1.60
 MEM_LIMIT = 1.10
 MIN_SECONDS = 2.0
 # A warm-up call is judged when its base CPU time is at least this: the model
-# build (~160 s CPU) and the test universe (~135 s), not the 1-5 s calls whose
-# single sample swung up to x1.19 against the same binary under load. ⟨TLS-337⟩ On the
-# Snapdragon they take ~43 s and 20-28 s, and that run can't be judged without both, so 20 s
-# was too near; on server1 one of the others took 13.5 s once (118 runs).
+# build and the test universe, not the short calls whose single sample swung up
+# to x1.19 against the same binary under load. ⟨TLS-337⟩ On the Snapdragon a higher
+# floor came too near the test universe, and that run can't be judged without both;
+# the other calls on server1 all stayed below this one (118 runs).
 # (CDO_SPEED_WARM_MIN_SECONDS: a test hook, so a stub's short calls are judged.)
 WARM_MIN_SECONDS = float(os.environ.get("CDO_SPEED_WARM_MIN_SECONDS", "15.0"))
 # ⟨TLS-65⟩ The warm-up is timed twice, on two fresh server pairs, the second
@@ -475,9 +476,9 @@ class Stalls:
 
 
 # ⟨TLS-104⟩ Host suspends. server1 is a laptop that suspends when it is moved
-# (owner, 2026-11-20): during ENG-145's landing it slept 1,965 s between two
-# calls. A call's wall time is CLOCK_MONOTONIC, which stops during a suspend, so
-# the call itself read right (8.2 s) while the gate's `$SECONDS` jumped 33 min;
+# (owner, 2026-11-20): during ENG-145's landing it slept about half an hour between
+# two calls. A call's wall time is CLOCK_MONOTONIC, which stops during a suspend, so
+# the call itself read right while the gate's `$SECONDS` jumped by the whole sleep;
 # but the call after a resume runs with cold caches and clocks (that one took
 # x2.0 its pair). So each timed call reads the host's suspended seconds
 # (`host_suspended`) before and after it: a rise since the previous reading
@@ -1509,8 +1510,8 @@ ISSUE = "CDO Issue Document::IssueReminder"
 TELEMETRY = "CDO Telemetry::UpdateLastUpload"
 
 # One routine per round (round 1 first); --max-rounds is at most this many.
-# Each one's first prove costs 10-20 s on master (release-fast, 2026-11-09): a
-# routine whose answer takes 1-2 s says little about a slowdown.
+# Each one's first prove is long enough to time (release-fast, 2026-11-09): a
+# routine with a very short answer says little about a slowdown.
 ROUND_ROUTINES = [
     RRID,
     ISSUE,
@@ -1793,6 +1794,15 @@ def timed_host(repo):
     if cpus != mine[0]["cpus"]:
         return None, f"this process may use CPUs {cpus}, its entry says {mine[0]['cpus']}"
     return dict(mine[0], blob=blob), None
+
+
+def build_jobs(host):
+    """⟨TLS-516⟩ How many jobs a build here may use: the entry's, or the caller's
+    CARGO_BUILD_JOBS when that is a smaller plain number (too little memory for the entry's)."""
+    mine = os.environ.get("CARGO_BUILD_JOBS", "")
+    if re.fullmatch(r"[1-9][0-9]{0,3}", mine):
+        return str(min(int(mine), host["jobs"]))
+    return str(host["jobs"])
 
 
 # ⟨TLS-323⟩ The laptop's gate hold for this run (GateHold), off x86-64 only; None on x86-64,
@@ -4145,7 +4155,7 @@ class Server:
 
     def _instr_start(self):
         # Counting must never fail a run (review r1, Fable: a fork that fails
-        # while the gate holds 16-28 GB, or a perf gone since the probe): the
+        # while the gate holds much memory, or a perf gone since the probe): the
         # call is then just not counted.
         # The call starts only once perf says its counters run: perf starts them
         # disabled (`-D -1`), we write `enable` to its control FIFO and wait for
@@ -4451,12 +4461,11 @@ def timed_call(server, side, cid, tool, args, rnd, warm_pass, tag, records):
 #   during the call; /work/.al-sem/tools-notes/tls111/coverage-probe.log): at
 #   most 0.6 % apart on 12 s, 0.021 s below 3 s, one 0.009 s tick on 0.05 s;
 # - CDO, an A/A run of f7da9a93 (/work/.al-sem/tools-notes/tls111/aa3): on the
-#   39 calls above 1 s, running minus CPU was -0.5 % to +2.7 %, and every build
+#   calls above 1 s, running minus CPU was -0.5 % to +2.7 %, and every build
 #   and warm-tests call (the multi-threaded ones) read +2.2 to +2.7 % (+2.23 to
-#   +2.66 %; build 184.41 s running against 179.63 s CPU); calls at or below 1 s
-#   were within -25 to +22 ms. The excess is probably /proc's tick sampling
-#   against perf's exact times on many threads: a guess, not a measured cause. A
-#   two-sided 2 % band refused all 8 of those calls.
+#   +2.66 %); calls at or below 1 s were within -25 to +22 ms. The excess is
+#   probably /proc's tick sampling against perf's exact times on many threads: a
+#   guess, not a measured cause. A two-sided 2 % band refused all 8 of those calls.
 # The one-sided band's reach: a multi-threaded call reads about +2.5 % (up to
 # +2.7 %) over its /proc CPU when whole, so a coverage loss of up to about
 # 4.7 % of its counting still passes.
@@ -4814,7 +4823,7 @@ def main():
             log(f"REFUSED: {elsewhere}: {why}: built and timed nothing")
             return 2
         WATCH_ON, WATCH_OFF_WHY = False, "no heat rule on this host"
-        os.environ["CARGO_BUILD_JOBS"] = str(host["jobs"])
+        os.environ["CARGO_BUILD_JOBS"] = build_jobs(host)
         # TERM and HUP end the run as an error does: the servers closed, then the gate let
         # go. A second one must not cut that short. One ignored at the start (nohup) stays so.
         caught = [s for s in (signal.SIGTERM, signal.SIGHUP)
