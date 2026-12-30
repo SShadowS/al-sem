@@ -4683,6 +4683,15 @@ pub fn ir_record_variables(
     join_declarations(&mut out);
     out.truncate(own);
 
+    // ENG-848: a record the routine doesn't declare may be temporary, one of its name that it hides stored.
+    let unless_hidden = |state| {
+        if state == ts_known(false) || lists_own_declarations(&file.ir, routine) {
+            state
+        } else {
+            ts_unknown()
+        }
+    };
+
     // Implicit `Rec` (skip when a declared `Rec` already exists). table/tableext
     // methods + pageext always; page only with a SourceTable; codeunit only with a
     // TableNo (whose value is the Rec's table_name). table/page/pageext leave
@@ -4763,6 +4772,8 @@ pub fn ir_record_variables(
         } else {
             ts_known(false)
         };
+        // A page's row is marked in `workspace.rs`: whether the page is temporary is known later.
+        let rec_temp_state = unless_hidden(rec_temp_state);
         // #299: the Table / TableExtension receiver.
         // ENG-246: a return value named `Rec` now shadows it ([`shadows_implicit_rec`]), so this row, under its
         // reserved name then, is the receiver either way.
@@ -4798,7 +4809,7 @@ pub fn ir_record_variables(
                 // The IR keeps a `""`; the model stores the LOGICAL name (#240).
                 table_name: Some(super::scope::unescape_al_identifier(di_table)),
                 // The row stands for every declaration of the name (`#if` arms).
-                temp_state: dataset_item_temp_state(o, di_name),
+                temp_state: unless_hidden(dataset_item_temp_state(o, di_name)),
                 is_parameter: false,
                 parameter_index: None,
                 scope: None,
@@ -5503,6 +5514,15 @@ pub(crate) fn globals_behind<'a>(
 /// may shadow a global or be another one of a listed name.
 pub(crate) fn lists_every_variable(ir: &al_syntax::ir::Ir, routine: &RoutineDecl) -> bool {
     let complete = |b| ir.locals_complete(b) && ir.globals_complete(b);
+    routine.body.is_none_or(complete)
+}
+
+/// ENG-848: whether everything `routine` declares itself (parameters, return value, locals) is listed. If not, its
+/// `Rec` or `xRec` may be a record of its own, not the object's. The one question for each place that takes `Rec` for
+/// a temporary record. No global is asked for: alc 18.0.41 refuses one of these names where the object has a record
+/// (AL0155).
+pub(crate) fn lists_own_declarations(ir: &al_syntax::ir::Ir, routine: &RoutineDecl) -> bool {
+    let complete = |b| ir.signature_complete(b) && ir.locals_complete(b);
     routine.body.is_none_or(complete)
 }
 

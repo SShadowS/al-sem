@@ -151,7 +151,10 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// the key `error|error-implicit|call-may-raise`.
 /// 45 (ENG-1201): an extension of a name that two objects have is surely neither's, so a routine's
 /// effects may grow or shrink and its coverage may become partial.
-pub const SUMMARY_SCHEMA: u32 = 45;
+/// 46 (ENG-848): the `Rec` of a page with `SourceTableTemporary` is temporary in a call of its table's
+/// procedure too, and not known where the procedure may declare its own, so a routine's effects may
+/// shrink or grow.
+pub const SUMMARY_SCHEMA: u32 = 46;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -574,8 +574,10 @@ pub fn receiver_declared_temporary(
         return false;
     }
     // An undeclared `Rec` or `xRec` of a temporary page (Fable r1 F12: `xRec` too, as `record_types` marks it).
+    // ENG-848: undeclared only if every declaration was read.
     page_source_table_temporary
         && (name.eq_fold_identifier("rec") || name.eq_fold_identifier("xrec"))
+        && crate::program::body::ir_walk::lists_own_declarations(ir, routine)
 }
 
 /// Whether object `o` is a page declared `SourceTableTemporary = true`: its
