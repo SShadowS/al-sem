@@ -10,11 +10,14 @@
 //!   - `human`: literal TAB-indented summary + findings list (the caller prepends
 //!     the dependencies line).
 
+use std::collections::BTreeSet;
+
 use crate::engine::gate::ordered_json::{Jv, serialize_jv};
-use crate::engine::gate::policy::policy_engine::PolicyRunResult;
+use crate::engine::gate::policy::policy_engine::{MAY_SEND, PolicyRunResult, SENDS, WorkflowCalls};
 use crate::engine::gate::policy::policy_types::{NotJudged, RuleRunSummary};
 use crate::engine::l5::finding::{EvidenceStep, Finding, SourceAnchor};
 use crate::engine::line_base::{LINE_BASE, shown};
+use crate::program::impact_graph::configured_dispatch::DISPATCHER;
 
 // ---------------------------------------------------------------------------
 // Finding serializer (policy-specific — insertion order, fingerprint LAST).
@@ -77,8 +80,21 @@ fn evidence_step_to_jv(e: &EvidenceStep) -> Jv {
     Jv::Obj(pairs)
 }
 
+/// `configuredWorkflow` of a finding: the workflow's codeunit, and the methods it sends.
+fn workflow_to_jv(calls: &WorkflowCalls) -> Jv {
+    let methods = |of: &BTreeSet<String>| Jv::Arr(of.iter().map(|m| Jv::s(m)).collect());
+    let mut pairs = vec![
+        ("name".to_string(), Jv::s(DISPATCHER)),
+        ("sends".to_string(), methods(&calls.sends)),
+    ];
+    if !calls.may_send.is_empty() {
+        pairs.push(("maySend".to_string(), methods(&calls.may_send)));
+    }
+    Jv::Obj(pairs)
+}
+
 /// Serialize a policy `Finding` in al-sem construction order, fingerprint LAST.
-fn finding_to_jv(f: &Finding) -> Jv {
+fn finding_to_jv(f: &Finding, workflow: Option<&WorkflowCalls>) -> Jv {
     let confidence = Jv::Obj(vec![
         ("level".to_string(), Jv::s(&f.confidence.level)),
         (
@@ -163,6 +179,9 @@ fn finding_to_jv(f: &Finding) -> Jv {
         ),
         ("provenance".to_string(), provenance),
     ];
+    if let Some(calls) = workflow {
+        pairs.push(("configuredWorkflow".to_string(), workflow_to_jv(calls)));
+    }
     // fingerprint LAST (skip-if-none — always present for policy findings).
     if let Some(fp) = &f.fingerprint {
         pairs.push(("fingerprint".to_string(), Jv::s(fp)));
@@ -198,6 +217,12 @@ fn rule_summary_to_jv(s: &RuleRunSummary) -> Jv {
             Jv::Num(s.findings_emitted as i64),
         ),
     ];
+    if s.routines_matched_possible > 0 {
+        pairs.push((
+            "routinesMatchedPossible".to_string(),
+            Jv::Num(s.routines_matched_possible as i64),
+        ));
+    }
     if let Some(errs) = &s.errors {
         pairs.push((
             "errors".to_string(),
@@ -253,7 +278,11 @@ pub fn format_policy_json(
         ),
         (
             "findings".to_string(),
-            Jv::Arr(result.findings.iter().map(finding_to_jv).collect()),
+            Jv::Arr(
+                (result.findings.iter())
+                    .map(|f| finding_to_jv(f, result.workflow.get(&f.root_cause_key)))
+                    .collect(),
+            ),
         ),
         (
             "diagnostics".to_string(),
@@ -460,8 +489,13 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
     lines.push(String::new());
     lines.push("Rule summaries:".to_string());
     for s in &result.rule_summaries {
+        let possible = match s.routines_matched_possible {
+            0 => String::new(),
+            n if n == s.routines_matched => " (all only possible)".to_string(),
+            n => format!(" ({n} only possible)"),
+        };
         lines.push(format!(
-            "\t{}: evaluated={} matched={} passed={} skipped(coverage)={} skipped(unknown)={} findings={}",
+            "\t{}: evaluated={} matched={}{possible} passed={} skipped(coverage)={} skipped(unknown)={} findings={}",
             s.rule_id,
             s.routines_evaluated,
             s.routines_matched,
@@ -502,7 +536,16 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
                 let line = shown(at.start_line);
                 format!(" ({}:{line}): {}", at.source_unit_id, f.root_cause)
             } else {
-                String::new()
+                // ENG-809: one that is only possible says so, and one that only a workflow sends.
+                let notes = f
+                    .confidence
+                    .evidence
+                    .iter()
+                    .filter_map(|e| e.note.as_deref());
+                notes
+                    .filter(|n| n.starts_with(MAY_SEND) || n.starts_with(SENDS))
+                    .map(|n| format!(" [{n}]"))
+                    .collect()
             };
             lines.push(format!("\t[{}] {} — {label}{why}", f.severity, f.detector));
         }

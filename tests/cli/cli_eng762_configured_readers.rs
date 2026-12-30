@@ -262,12 +262,10 @@ fn policy_finds_an_arms_post_beside_codes_get() {
     assert_eq!(found(GET), [get]);
 }
 
-/// sol r2 #2: the arm's POST is not hidden behind a code POST that policy never reads. The
+/// sol r2 #2: a POST is found whether an arm makes it or code does, behind a nearer GET. The
 /// root's nearest HTTP call is a GET (`Fetch`) and a farther one a POST (`Relay` ->
-/// `PostFromCode`); code's facts keep one HTTP row a key, the GET's. The arm's POST was
-/// subtracted against the farther code POST: neither reached the rule. The control: with the
-/// arm's call a GET, no POST is found (the code POST behind the GET is the card's case, not
-/// asked here).
+/// `PostFromCode`). Since ENG-809 code keeps a row for each method, so with the arm's call a GET
+/// the code POST is found too. The control: with neither, none is.
 #[test]
 fn policy_finds_an_arms_post_beside_a_code_post_behind_a_get() {
     const GET: &str = "        Client.Get('https://example.com', Response);\n";
@@ -311,8 +309,280 @@ fn policy_finds_an_arms_post_beside_a_code_post_behind_a_get() {
             .collect()
     };
     let fetch_only = format!("{TWO_CALLS}        Deep.Fetch();\n");
-    assert_eq!(found(post, &calls), ["policy-no-post"], "the arm's POST");
+    assert_eq!(found(post, &calls), ["policy-no-post"], "both POST");
+    assert_eq!(found(post, &fetch_only), ["policy-no-post"], "the arm's");
+    assert_eq!(found(GET, &calls), ["policy-no-post"], "code's");
     assert!(found(GET, &fetch_only).is_empty(), "no POST");
+}
+
+/// A copy of the fixture whose arm runs `arm` and then `also`, and whose `BothRoot` also runs `code`.
+fn sending(arm: &str, also: &str, code: &str) -> (tempfile::TempDir, String) {
+    const GET: &str = "        Client.Get('https://example.com', Response);\n";
+    const LOOK: &str = "    procedure Look()\n";
+    const VARS: &str = "        Response: HttpResponseMessage;\n";
+    let vars = format!("{VARS}        Content: HttpContent;\n        Kind: Integer;\n");
+    let body = |name: &str, body: &str| {
+        format!(
+            "    procedure {name}\n    var\n        Client: HttpClient;\n{VARS}        Content: HttpContent;\n    begin\n        {body}\n    end;\n\n"
+        )
+    };
+    let procs = [
+        &body("Store(Kind: Integer)", code),
+        &body("Also(Kind: Integer)", also),
+        LOOK,
+    ];
+    edited(&[
+        (VARS, &vars),
+        (GET, &format!("        {arm}\n")),
+        (LOOK, &procs.map(ToString::to_string).concat()),
+        (
+            "        Deep.Send();\n",
+            "        Deep.Send();\n        Deep.Also(2);\n",
+        ),
+        (TWO_CALLS, &format!("{TWO_CALLS}        Deep.Store(2);\n")),
+    ])
+}
+
+/// ENG-809: a workflow's arm and code both send, and one rule forbids their methods. The report is one,
+/// says "possible" when code only may send, and names the arm's method and its condition in the JSON's
+/// text, a field of its own, the text output and SARIF.
+#[test]
+fn policy_names_the_arms_method_beside_codes() {
+    const GET: &str = "Client.Get('https://example.com', Response);";
+    const MAYBE_GET: &str = "if Kind = 1 then Client.Get('https://example.com', Response);";
+    const POST: &str = "Client.Post('https://example.com', Content, Response);";
+    const PUT: &str = "Client.Put('https://example.com', Content, Response);";
+    const MAYBE_PUT: &str =
+        "if Kind = 1 then Client.Put('https://example.com', Content, Response);";
+    const MAY: &str = "alsem can't prove which method is sent, or whether it is sent";
+    const DISPATCHER: &str = "Workflow Response Handling";
+    let beside = |code: &str, arm: &str| {
+        format!(
+            "[may send {code}: {MAY}; a configured workflow ({DISPATCHER}) sends {arm}, but only if such a workflow is set up]"
+        )
+    };
+    let only =
+        |arm: &str| format!("[sends {arm} only if such a workflow is set up: reached {ONLY}]");
+    let field = |sends: &[&str]| serde_json::json!({ "name": DISPATCHER, "sends": sends });
+    // A URL that isn't written out makes a row of its own.
+    const GET_ANY: &str = "Client.Get(Format(Kind), Response);";
+    const MAYBE_GET_ANY: &str = "if Kind = 1 then Client.Get(Format(Kind), Response);";
+    let both_ways = format!(
+        "{MAYBE_GET}\n        Surely(Kind);\n    end;\n\n    procedure Surely(Kind: Integer)\n    var\n        Client: HttpClient;\n        Response: HttpResponseMessage;\n    begin\n        {GET_ANY}"
+    );
+    // (what, the arm's two bodies, code's, the level, the text, the field, how many calls match, also
+    // for a rule that names no method: there an arm's call beside code's of its kind doesn't count)
+    let rows = [
+        (
+            "the same method",
+            [GET, ""],
+            MAYBE_GET,
+            "possible",
+            beside("Get", "Get"),
+            field(&["Get"]),
+            [2, 1],
+        ),
+        (
+            "another one",
+            [POST, ""],
+            MAYBE_PUT,
+            "possible",
+            beside("Put", "Post"),
+            field(&["Post"]),
+            [2, 2],
+        ),
+        (
+            "two in the arm, one method",
+            [GET, GET],
+            MAYBE_GET,
+            "possible",
+            beside("Get", "Get"),
+            field(&["Get"]),
+            [2, 1],
+        ),
+        (
+            "two in the arm",
+            [GET, POST],
+            MAYBE_GET,
+            "possible",
+            beside("Get", "Get, Post"),
+            field(&["Get", "Post"]),
+            [3, 2],
+        ),
+        (
+            "only the arm",
+            [GET, ""],
+            "",
+            "likely",
+            only("Get"),
+            field(&["Get"]),
+            [1, 1],
+        ),
+        (
+            "only the arm, and only may",
+            [MAYBE_GET, ""],
+            "",
+            "possible",
+            format!("[may send Get: {MAY}; reached {ONLY}, only if such a workflow is set up]"),
+            serde_json::json!({ "name": DISPATCHER, "sends": [], "maySend": ["Get"] }),
+            [1, 1],
+        ),
+        (
+            "both only may",
+            [MAYBE_GET, ""],
+            MAYBE_GET,
+            "possible",
+            format!("[may send Get: {MAY}]"),
+            Value::Null,
+            [1, 1],
+        ),
+        (
+            "both only may, by another URL",
+            [MAYBE_GET, ""],
+            MAYBE_GET_ANY,
+            "possible",
+            format!("[may send Get: {MAY}]"),
+            Value::Null,
+            [2, 2],
+        ),
+        (
+            "code surely, the same",
+            [GET, ""],
+            GET,
+            "likely",
+            String::new(),
+            Value::Null,
+            [1, 1],
+        ),
+        (
+            "code surely, by another URL",
+            [GET, ""],
+            GET_ANY,
+            "likely",
+            String::new(),
+            Value::Null,
+            [2, 2],
+        ),
+        (
+            "code surely, and may by the arm's URL",
+            [GET, ""],
+            &both_ways,
+            "likely",
+            String::new(),
+            Value::Null,
+            [2, 2],
+        ),
+        (
+            "code surely, the arm may",
+            [MAYBE_GET, ""],
+            GET,
+            "likely",
+            String::new(),
+            Value::Null,
+            [1, 1],
+        ),
+        (
+            "code surely, another",
+            [POST, ""],
+            PUT,
+            "likely",
+            String::new(),
+            field(&["Post"]),
+            [2, 2],
+        ),
+    ];
+    for (what, [arm, also], code, level, note, field, matches) in rows {
+        let (t, ws) = sending(arm, also, code);
+        let policy = t.path().join("policy.yaml");
+        std::fs::write(
+            &policy,
+            "version: 1\nrules:\n  - { id: no-send, title: t, severity: high, facts: any, when: { routine.name: \"BothRoot\", capability.resourceKind: http, capability.resource.http.method: [Get, Post, Put] } }\n  - { id: s-any, title: t, severity: high, facts: any, when: { routine.name: \"BothRoot\", capability.resourceKind: http } }\n",
+        )
+        .unwrap();
+        let policy = path(&policy);
+        let check = |format: &str| {
+            alsem(&[
+                "policy",
+                "check",
+                &ws,
+                "--policy",
+                &policy,
+                "--format",
+                format,
+                "--deterministic",
+            ])
+        };
+        let doc: Value = serde_json::from_str(&check("json")).unwrap();
+        // (The first step of a report is the routine.)
+        let reports: Vec<(&str, usize)> = (doc["findings"].as_array().unwrap().iter())
+            .map(|f| {
+                let steps = f["evidencePath"].as_array().unwrap().len();
+                (f["detector"].as_str().unwrap(), steps - 1)
+            })
+            .collect();
+        let want = [("policy-no-send", matches[0]), ("policy-s-any", matches[1])];
+        assert_eq!(reports, want, "{what}: {doc:#}");
+        let f = &doc["findings"][0];
+        let counted = if level == "possible" {
+            1.into()
+        } else {
+            Value::Null
+        };
+        assert_eq!(f["confidence"]["level"], level, "{what}: {doc:#}");
+        assert_eq!(
+            doc["ruleSummaries"][0]["routinesMatchedPossible"], counted,
+            "{what}"
+        );
+        assert_eq!(f["configuredWorkflow"], field, "{what}: {doc:#}");
+        let (human, sarif) = (check("human"), check("sarif"));
+        let sarif: Value = serde_json::from_str(&sarif).unwrap();
+        let message = &sarif["runs"][0]["results"][0]["message"]["text"];
+        for (out, text) in [
+            ("JSON", f["rootCause"].as_str().unwrap()),
+            ("SARIF", message.as_str().unwrap()),
+            ("text", &human),
+        ] {
+            assert!(text.contains(&note), "{what}, {out}: {text}");
+            let silent = !["may send", "sends ", "workflow"]
+                .iter()
+                .any(|w| text.contains(w));
+            assert_eq!(silent, note.is_empty(), "{what}, {out}: {text}");
+        }
+    }
+}
+
+/// ENG-809: only the policy report names an arm's certain call beside code's possible one with the same
+/// method. The written file keeps code's row alone, so `alsem diff` gets no entry by it.
+#[test]
+fn a_written_snapshot_has_no_second_row_for_the_arms_method() {
+    const GET: &str = "Client.Get('https://example.com', Response);";
+    let rows = |code: &str| -> Vec<(Value, Value)> {
+        let (t, ws) = sending(GET, "", code);
+        let file = path(&t.path().join("new.cbor.gz"));
+        alsem(&[
+            "fingerprint",
+            &ws,
+            "--format",
+            "cbor.gz",
+            "--deterministic",
+            "--out",
+            &file,
+        ]);
+        let doc = snapshot(&file);
+        let at = |list: &str, i: usize| doc["identities"][list][i].as_str().unwrap().to_string();
+        let names = doc["identities"]["displayNames"].as_array().unwrap();
+        let root = (0..names.len())
+            .find(|&i| at("displayNames", i).contains("BothRoot"))
+            .map(|i| at("stableIds", i))
+            .unwrap();
+        (doc["capabilityFacts"].as_array().unwrap().iter())
+            .filter(|f| f["subject"] == *root && f["resourceKind"] == "http")
+            .map(|f| (f["extra"]["possible"].clone(), f["condition"].clone()))
+            .collect()
+    };
+    let maybe = format!("if Kind = 1 then {GET}");
+    assert_eq!(rows(&maybe), [(true.into(), Value::Null)]);
+    assert_eq!(rows(""), [(Value::Null, "configuredDispatch".into())]);
 }
 
 // ---------------------------------------------------------------------------

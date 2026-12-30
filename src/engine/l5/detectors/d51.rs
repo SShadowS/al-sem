@@ -15,20 +15,13 @@ use crate::engine::l5::detectors::anchor_of;
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, SourceAnchor};
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::ordering_facts::{
-    OrderingFact, OrderingFacts, TxnFact, grade_guarantee, is_reportable_routine,
+    OrderingFact, OrderingFacts, TxnFact, grade_guarantee, is_reportable_routine, method_label,
     stable_routine_id_for_routine, to_severity,
 };
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::model::workspace::{Model, ModelRoutine};
 
 pub(crate) const DETECTOR: &str = "d51-retry-side-effect-duplication";
-
-fn detail_method(detail: &[(String, String)]) -> Option<&str> {
-    detail
-        .iter()
-        .find(|(k, _)| k == "method")
-        .map(|(_, v)| v.as_str())
-}
 
 fn to_src(
     contract: Option<&crate::engine::l5::digest::ProjectedEvidence>,
@@ -55,15 +48,13 @@ fn build_d51_finding(
 ) -> Finding {
     let io_anchor = to_src(Some(&fact.io_anchor), routine);
 
-    let method = detail_method(&fact.io_detail);
-    let io_label = match method {
-        Some(m) => format!("{} {}", fact.io_type, m),
-        None => "write-direction".to_string(),
-    };
-    let request_phrase = match method {
-        Some(m) => format!("an {} {} request", fact.io_type, m),
+    let method = method_label(&fact.io_type, &fact.io_detail);
+    let request_phrase = match &method {
+        Some(m) if m.starts_with("a possible ") => format!("{m} request"),
+        Some(m) => format!("an {m} request"),
         None => "a write-direction external request".to_string(),
     };
+    let io_label = method.unwrap_or_else(|| "write-direction".to_string());
 
     let mut evidence_path: Vec<EvidenceStep> = Vec::new();
     evidence_path.push(EvidenceStep {

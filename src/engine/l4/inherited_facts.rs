@@ -171,7 +171,8 @@ pub struct InheritedFacts {
 #[derive(Debug, Clone, Copy)]
 pub struct CodeAndArmsInherited<'a> {
     pub code: CodeInherited<'a>,
-    /// Each row here is marked ([`InheritedFactRef::is_arm`]) and is missing from `code`.
+    /// Each row here is marked ([`InheritedFactRef::is_arm`]) and is missing from `code`, but for
+    /// those that [`InheritedFacts::into_arms`] was told to keep beside code's.
     pub arms: CodeInherited<'a>,
 }
 
@@ -228,11 +229,13 @@ impl InheritedFacts {
 
     /// The arm part of `code` out of `self`, a fresh composition over the UNCUT graph: each
     /// subject's rows whose `key` (the cone's identity of an inherited fact) is not among its
-    /// code rows, marked. Subjects left with none are dropped.
+    /// code rows, marked, and those that `stays` keeps beside the code row of their key (asked
+    /// with the code row first). Subjects left with none are dropped.
     pub(crate) fn into_arms(
         mut self,
         code: &InheritedFacts,
         key: impl Fn(&CapabilityFact) -> String,
+        stays: impl Fn(&CapabilityFact, &CapabilityFact) -> bool,
     ) -> InheritedFacts {
         assert!(
             self.adopted.is_empty(),
@@ -255,36 +258,23 @@ impl InheritedFacts {
         };
         let tables = &self.tables;
         self.by_subject.retain(|subject, s| {
-            let have: std::collections::HashSet<u32> = code
+            // (One code row per key.)
+            let have: HashMap<u32, &CapabilityFact> = code
                 .code_only()
                 .get(subject)
                 .into_iter()
                 .flat_map(|c| c.iter())
-                .map(|f| id_of(f.rep()))
+                .map(|f| (id_of(f.rep()), f.rep()))
                 .collect();
-            s.refs
-                .retain(|r| !have.contains(&id_of(&tables.reps[r.rep as usize])));
+            s.refs.retain(|r| {
+                let arm: &CapabilityFact = &tables.reps[r.rep as usize];
+                have.get(&id_of(arm))
+                    .is_none_or(|by_code| stays(by_code, arm))
+            });
             s.refs.shrink_to_fit();
             !s.refs.is_empty()
         });
         self
-    }
-
-    /// `edit` applied to every fact of this fresh composition, each subject's rows put back in
-    /// the output order.
-    pub(crate) fn edit_reps(&mut self, edit: impl Fn(&mut CapabilityFact)) {
-        let tables = Arc::get_mut(&mut self.tables).expect("a fresh composition owns its tables");
-        for rep in &mut tables.reps {
-            edit(Arc::make_mut(rep));
-        }
-        for s in self.by_subject.values_mut() {
-            s.refs.sort_by(|a, b| {
-                crate::engine::joined_key::cmp_joined(
-                    &tables.sort_fields(*a),
-                    &tables.sort_fields(*b),
-                )
-            });
-        }
     }
 }
 

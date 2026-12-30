@@ -124,6 +124,7 @@ fn capability_extra_heap(t: &mut Tally, e: &CapabilityExtra) {
         CapabilityExtra::Http {
             method,
             body_arg_source,
+            possible: _,
         } => {
             t.strs([method]);
             if let Some(vs) = body_arg_source {

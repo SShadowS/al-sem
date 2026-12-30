@@ -1548,6 +1548,7 @@ impl View {
                     &c.direct_full,
                     &model.workspace.routines,
                     &w,
+                    true,
                 ));
             }
             *caps = Some(c);

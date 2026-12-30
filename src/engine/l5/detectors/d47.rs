@@ -20,21 +20,13 @@ use crate::engine::l5::detectors::anchor_of;
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, SourceAnchor};
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::ordering_facts::{
-    OrderingFact, OrderingFacts, grade_guarantee, is_reportable_routine,
+    OrderingFact, OrderingFacts, grade_guarantee, is_reportable_routine, method_label,
     stable_routine_id_for_routine, to_severity,
 };
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::model::workspace::{Model, ModelRoutine};
 
 pub(crate) const DETECTOR: &str = "d47-io-unsafe-txn";
-
-/// `ioDetail.method` lookup helper.
-fn detail_method(detail: &[(String, String)]) -> Option<&str> {
-    detail
-        .iter()
-        .find(|(k, _)| k == "method")
-        .map(|(_, v)| v.as_str())
-}
 
 fn build_d47_finding(
     fp: &FingerprintIndex,
@@ -48,11 +40,8 @@ fn build_d47_finding(
     let write_anchor = to_src(fact.write_anchor.as_ref(), routine);
     let commit_anchor = to_src(fact.commit_anchor.as_ref(), routine);
 
-    let method = detail_method(&fact.io_detail);
-    let io_label = match method {
-        Some(m) => format!("{} {}", fact.io_type, m),
-        None => fact.io_type.clone(),
-    };
+    let io_label =
+        method_label(&fact.io_type, &fact.io_detail).unwrap_or_else(|| fact.io_type.clone());
 
     let mut evidence_path: Vec<EvidenceStep> = Vec::new();
     if let Some(wa) = &write_anchor {
@@ -236,11 +225,8 @@ fn build_d47_event_advisory_finding(
     let io_anchor = io_source_anchor(fact, routine);
     let write_anchor = to_src(fact.write_anchor.as_ref(), routine);
 
-    let method = detail_method(&fact.io_detail);
-    let io_label = match method {
-        Some(m) => format!("{} {}", fact.io_type, m),
-        None => fact.io_type.clone(),
-    };
+    let io_label =
+        method_label(&fact.io_type, &fact.io_detail).unwrap_or_else(|| fact.io_type.clone());
 
     let event_name_display = match event_ctx {
         Some(c) if !c.event_names.is_empty() => c.event_names.join(", "),

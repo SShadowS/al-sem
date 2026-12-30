@@ -56,6 +56,9 @@ pub const CONDITION: &str = "configuredDispatch";
 /// diff texts). It names [`CATALOG`]'s one entry: a second entry needs the dispatcher per fact.
 pub const ONLY_CONFIGURED: &str = "only through a configured workflow (Workflow Response Handling)";
 
+/// The dispatcher [`ONLY_CONFIGURED`] names.
+pub const DISPATCHER: &str = "Workflow Response Handling";
+
 /// One catalogued configured-dispatch site.
 #[derive(Debug)]
 pub struct ConfiguredDispatch {
