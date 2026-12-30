@@ -226,6 +226,12 @@ line says so where it was not asked, or where it answered right.
   such as `Find(What: Text)`, and code calls the method (`C.Find('-')`). Business Central may run its own method there, but
   al-sem counts the table's procedure, and what it calls, as run. The same goes for a `Reset()` that the table declares
   only inside an `#if`. 3.1.0 does the same (ENG-1242).
+- `callers-have-pending-writes` reads a check such as `if Shelf.IsTemporary() then exit` only in an event subscriber, and
+  only on a parameter called `Rec`. With another name, or in a procedure that is called, it says `yes` also when every
+  record handed over is temporary, though nothing is written then. `writes-table` doesn't have this fault (ENG-1290).
+- `alsem policy check`: a rule on `capability.resource.http.method`, such as one that forbids `Post`, doesn't see the
+  method of a request sent with `HttpClient.Send`. al-sem knows that call only as `Send`, so the rule passes also when the
+  request is a POST. To catch these calls too, let the rule name `Send` as well (ENG-1292).
 - When code writes a single row (`Insert`, `Modify`, `Delete`, `Rename`), `callers-have-pending-writes` can say `yes` in
   code that runs before Business Central opens that write: a subscriber of the `OnBefore…` event, the table's own
   trigger, a table extension's `OnBefore…` or `On…` trigger (such as `OnBeforeModify` and `OnModify`), and what these
@@ -475,6 +481,32 @@ line says so where it was not asked, or where it answered right.
 - **What to do:** nothing in your code or settings. A script that reads the answer to one of these questions can
   now get `no` or `unknown` where it got `yes`, or `yes` where it got `no`; the exit code is the same.
 - d44, `diff` and `policy check` still count such code (known limits, above).
+
+### Fixed (ENG-1281: a wrong `yes` for a subscriber that may leave before it writes)
+
+- `alsem prove … callers-have-pending-writes`, and the same line in `explain`, said `yes` when the only open write was in
+  an event subscriber that may leave at its start, with `if Rec.IsTemporary() then exit` or `if not RunTrigger then exit`.
+  They now say `unknown` where that write isn't sure:
+  - an event that your code declares, when some raise of it that al-sem sees hands over a temporary record or one that
+    nobody can tell. When the asked routine runs from another subscriber of the same event, one raise with a stored record
+    is enough for `yes`. A check of `RunTrigger` always gives `unknown` here, because al-sem doesn't read which value the
+    event is raised with. 3.1.0 has this fault too;
+  - a page's event such as `OnOpenPageEvent`, where 3.1.0 said `no`. The answer stays `yes` when al-sem knows the page,
+    neither the page nor its table is a temporary one, and every way it sees into the page is `Page.Run` or
+    `Page.RunModal` with no record or with a stored one. A page variable, an action, a page part, a lookup page, a test
+    page, a page chosen at run time, or a run with the own `Rec` of a codeunit or page gives `unknown`: al-sem doesn't
+    work out which record the subscriber gets there;
+  - a table with `TableType = Temporary`, or with its own procedure `IsTemporary`, for both kinds of event;
+  - a table that al-sem doesn't know, for both kinds of event.
+- `callers-intercept-errors` and `callers-may-run-noninteractive` change in the same way: when the asked routine stands
+  behind such a check, they say `unknown` instead of `yes`.
+- A subscriber without such a check counts as before.
+- Where the answer stays the same, the result can list more reasons under `blockedBy` and count more evidence than
+  before, because the search no longer stops at such a write.
+- **Known limits:** the answer can still be a wrong `yes` when a page raises the event with its own record and was opened
+  with a temporary one (ENG-1152), in the cases of ENG-1244 (listed under the known limits above), and when the
+  subscriber's codeunit has `EventSubscriberInstance = Manual` and nobody bound it (ENG-1262).
+- **What to do:** nothing. A script that reads the answers can get `unknown` where it got `yes`.
 
 ### Changed (ENG-1235: less work for each further callers question on a running server)
 
