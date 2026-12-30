@@ -3945,6 +3945,52 @@ fn land_gh_ci_reports_phases_skipped_as_proven() {
     );
 }
 
+/// ⟨TLS-524⟩ What took too long stands in land's output, its verdict and its PASS line: cdo-gate's
+/// own `SLOW` lines on both paths, and the GitHub run against `land-gh-ci` of
+/// scripts/phase-limits. The landing passes all the same.
+///
+/// Planned proofs: `slow_note` left out of either PASS line; the `slow_step` call dropped; the
+/// machine not compared in `slow_step` (`host:new` is slow too).
+#[test]
+fn land_says_what_took_too_long() {
+    let slow = "SLOW lib_cdo: 500 s, limit 455 s";
+    let hook = format!("echo 'cdo-gate:   {slow}'; echo 'cdo-gate: PASS'");
+    let limits = |r: &Repo| {
+        let table = r.scripts().join("phase-limits");
+        std::fs::remove_file(&table).unwrap(); // the link to the real one
+        std::fs::write(&table, "host:test land-gh-ci -1\n").unwrap();
+    };
+    let r = repo();
+    limits(&r);
+    let (code, text) = r.land(&["tools/tls-58-x"], &[("STUB_CDO_GATE_HOOK", &hook)]);
+    assert_eq!(code, Some(0), "{text}");
+    let pass = format!("land: PASS ({slow}): landing/tls58 is gated");
+    assert!(text.contains(&pass), "{text}");
+    assert!(text.contains(&format!("land: {slow}\n")), "{text}");
+    let verdict = r.verdict();
+    assert!(
+        verdict.contains("\nslow lib_cdo: 500 s, limit 455 s\n"),
+        "{verdict}"
+    );
+
+    for (machine, judged) in [("host:test", true), ("host:new", false)] {
+        let r = repo();
+        limits(&r);
+        let env = [
+            ("KRAKEN_TARGET", machine),
+            ("STUB_CDO_GATE_HOOK", hook.as_str()),
+        ];
+        // Pushed: the other of land's two PASS lines.
+        let args = ["--push", "tools/tls-58-x"];
+        let (code, text) = r.gh_land(&args, GH_LIST, &[GH_GREEN], &env);
+        assert_eq!(code, Some(0), "{text}");
+        let last = text.lines().find(|l| l.starts_with("land: PASS")).unwrap();
+        assert!(last.contains(" landed on master"), "{text}");
+        assert!(last.contains(&format!("({slow})")), "{text}");
+        assert_eq!(last.contains("(SLOW gh-ci: "), judged, "{machine}: {text}");
+    }
+}
+
 /// ⟨TLS-228⟩ A red or cancelled run stops the landing, and every stop after
 /// cdo-gate started stops it (TERM, its own trap ran), cancels the run, and
 /// deletes the pushed branch; nothing reaches merge-and-push. cdo-gate's

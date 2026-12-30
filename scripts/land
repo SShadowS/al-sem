@@ -1359,8 +1359,29 @@ fi
 # ⟨TLS-232⟩ The phases cdo-gate skipped as proven (its `skipped` summary
 # lines): on land's output, in the verdict and in the PASS line.
 proven_note=""
+# ⟨TLS-524⟩ What took longer than scripts/phase-limits allows: cdo-gate's own `SLOW` lines, and
+# a step of land's (`land-<step>` there). On land's output, in the verdict and in the PASS line;
+# a warning, never a failure.
+slow_note=""
+slow_say() { # <"<phase>: <s> s, limit <l> s">
+    echo "land: SLOW $1"
+    echo "slow $1" >>"$run/verdict"
+    slow_note+=" (SLOW $1)"
+}
+slow_step() { # <step> <awake seconds>
+    local m p limit table
+    table=$(dirname "$0")/phase-limits
+    [[ -r "$table" ]] || return 0
+    while read -r m p limit; do
+        [[ "$m $p" != "${KRAKEN_TARGET:-} land-$1" ]] || (($2 <= limit)) \
+            || slow_say "$1: $2 s, limit $limit s"
+    done <"$table"
+}
 cdo_proven() {
     local lines names
+    while read -r lines; do
+        slow_say "$lines"
+    done < <(sed -n 's/^cdo-gate:   SLOW //p' "$run/cdo.log" 2>/dev/null)
     lines=$(grep -E '^cdo-gate:   [a-z0-9_]+ +skipped ' "$run/cdo.log" 2>/dev/null) || return 0
     sed 's/^/land: /' <<<"$lines"
     names=$(awk '{ print $2 }' <<<"$lines" | paste -sd, -)
@@ -1798,6 +1819,7 @@ if ((gh_ci)); then
                         gh_green=1
                         echo "ci-path github run=$gh_run attempt=$gh_attempt url=$gh_url" >>"$run/verdict"
                         verdict gh-ci 0 "$gh_start"
+                        slow_step gh-ci $((awake_us / 1000000))
                         gh_on_board ended --exit 0
                         echo "land: GitHub run $gh_run (attempt $gh_attempt) passed: $gh_url"
                         ;;
@@ -1995,7 +2017,7 @@ $said}"
 
 if ((!push)); then
     keep_remote=1 land_done=1
-    echo "land: PASS$no_speed_note$yes_note$proven_note: $landing is gated; to land it: cd $main && scripts/merge-and-push ${owner_yes:+$owner_yes }$landing$ci_note"
+    echo "land: PASS$no_speed_note$yes_note$proven_note$slow_note: $landing is gated; to land it: cd $main && scripts/merge-and-push ${owner_yes:+$owner_yes }$landing$ci_note"
     exit 0
 fi
 
@@ -2079,5 +2101,5 @@ else
     echo "land: warning: reclaiming the landed worktrees' target/ failed (the landing stands): see $run/reclaim.log"
 fi
 land_done=1
-echo "land: PASS$no_speed_note$yes_note$proven_note: $landing landed on master$ci_note"
+echo "land: PASS$no_speed_note$yes_note$proven_note$slow_note: $landing landed on master$ci_note"
 exit 0 # landed, whether or not anyone could still read that line
