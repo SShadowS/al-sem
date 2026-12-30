@@ -164,6 +164,10 @@ fn a_tables_procedure_that_may_declare_its_own_rec_is_not_surely_on_the_callers(
     );
     let extension =
         format!("tableextension 50005 \"Vat More\" extends \"Vat\"\n{{\n{code}}}\n{rest}");
+    let pages: Vec<String> = names.iter().map(|n| format!("On{n}")).collect();
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let on_page: Vec<String> = want.iter().map(|w| format!("On{w}")).collect();
+    assert_eq!(answers("Page Card", &extension, &pages), on_page);
     assert_eq!(answers("Codeunit Uses", &extension, &names), want);
     // The same procedures in the table itself.
     let table = format!(
@@ -273,7 +277,10 @@ fn a_stored_pages_rec_stays_a_stored_one() {
 fn a_global_that_is_not_listed_leaves_the_pages_rec_temporary() {
     let page = format!(
         "page 50001 \"Card\"\n{{\n    SourceTable = \"Vat\";\n    SourceTableTemporary = true;\n    var\n#if A\n#if B\n        Deep: Record \"Vat\";\n#endif\n#endif\n        N: Integer;\n{}}}\n",
-        plain("Plain", "Rec.Insert();")
+        plain("Plain", "Rec.Insert();") + &plain("Called", "Rec.Fill();")
     );
-    assert_eq!(answers("Page Card", &page, &["Plain"]), ["Plain: no"]);
+    assert_eq!(
+        answers("Page Card", &page, &["Plain", "Called"]),
+        ["Plain: no", "Called: no"]
+    );
 }

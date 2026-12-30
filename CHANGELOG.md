@@ -244,8 +244,10 @@ line says so where it was not asked, or where it answered right.
   procedure a stored one. 3.1.0 does the same (ENG-1244).
 - When an `#if` stands inside the declaration of a table field, al-sem can lose the field's name. A condition such as
   `if Post then` on a page with its own procedure `Post` then counts as a call of the procedure in every build (ENG-1188).
-- On a page with `SourceTableTemporary = true`, `Rec.Fill()` or `Fill()` calls a method of the source table that writes
-  its own record. `prove` says `yes`, though only the temporary copy is written. 3.1.0 does the same (ENG-848).
+- On a page with `SourceTableTemporary = true`, `Fill()` without `Rec.` calls a method of the source table that writes
+  its own record. `prove` says `yes`, though only the temporary copy is written. So it does for `Rec.Fill()` in a
+  procedure that has its `var` section and its `begin` in the arms of an `#if`, or a parameter or return value in only
+  one arm. 3.1.0 does the same (ENG-1306).
 - `callers-may-run-noninteractive` can say `yes` for code that no session without a user reaches, when the check goes
   through a Boolean variable (`Gui := GuiAllowed();`) or a procedure of your own, is written as `case GuiAllowed() of`,
   `System.GuiAllowed()` or `"GuiAllowed"`, or stands in every branch of an `#if` before the call. So it can when the
@@ -370,8 +372,15 @@ line says so where it was not asked, or where it answered right.
   base that no build has. This holds for a header that stands in `#if` as a whole, too.
 - `PACK_SCHEMA` goes from 42 to 45 (44 is this change, 45 ENG-1243), the IR cache's format to 19 and `impact`'s base cache to 14.
 
-### Fixed (ENG-848: a `Rec` that a procedure may declare itself)
+### Fixed (ENG-848: a table's procedure on the temporary record of a page)
 
+- A page with `SourceTableTemporary = true` calls a procedure of its table on its own record (`Rec.Fill()`), and `Fill`
+  writes that record. Only the temporary copy changes, but `prove` said that the page writes the table. It says `no`
+  now, also in an extension of the page, and `digest`, `explain`, `impact` and `query effects` no longer count that
+  write. d1 no longer reports a loop over such a call. 3.1.0 said `yes` too.
+- What `Fill` writes elsewhere still counts: through a parameter without `var` (that is a stored copy, also of a
+  temporary record), through a stored record of its own, in the table's `OnInsert`, or in a subscriber to its events. So
+  does a write on a page that is temporary in only some builds.
 - When a procedure or trigger has its `var` section and its `begin` in the arms of an `#if`, an `#if` inside another one
   in its `var` section, or a parameter or return value in only one arm, al-sem doesn't read every declaration, so `Rec`
   may be a stored record of its own. `prove` took `Rec` for the temporary record all the same and said `no` for
@@ -385,6 +394,7 @@ line says so where it was not asked, or where it answered right.
 - In such code of a table, a temporary page or a temporary data item a right `no` for `Insert()` without `Rec.`, or for
   the page's own save, becomes `unknown` too. So does a right `no` where the hidden `Rec` is itself a temporary record,
   and a right `yes` in such code of a table that runs on a stored record.
+- `Fill()` without `Rec.` is not changed (see the known limits).
 - `impact`'s base cache is rebuilt once.
 
 ### Fixed (ENG-1155, ENG-1156, ENG-1227: code that leaves at once for a temporary record)

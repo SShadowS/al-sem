@@ -384,6 +384,7 @@ mod cli_eng804_d10_own_order;
 mod cli_eng80_error_scope;
 mod cli_eng837_page_events;
 mod cli_eng848_hidden_rec;
+mod cli_eng848_page_rec;
 mod cli_eng871_not_reported;
 mod cli_eng871_one_key;
 mod cli_eng871_writes_unseen;

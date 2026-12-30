@@ -1030,6 +1030,20 @@ pub fn resolve_routine_record_types(
         }
         // ...and so must a call argument that passes the implicit Rec/xRec.
         mark_implicit_rec_bindings(routine, &state);
+        // ENG-848: ...and the record that `Rec.Fill()` runs on, but not in a routine with a `with`, where `Rec` may be
+        // a field. A bare `Fill()` keeps its state: which procedure that runs can depend on the build. So does the
+        // call where `Rec` may be another record: `Rec.Fill()` has a stored record's state, `xRec.Fill()` none.
+        let sure = !unsure && !names_opaque;
+        for cs in routine.call_sites.iter_mut().filter(|_| sure) {
+            let on_it = matches!(&cs.callee, PCallee::Member { receiver, .. } if {
+                let name = receiver.trim();
+                implicit_names.contains(&name.fold_identifier())
+                    || (name.eq_fold_identifier("xrec") && !xrec_declared)
+            });
+            if on_it {
+                cs.receiver_temp_state = Some(known.clone());
+            }
+        }
     }
 
     // Last, so no temp pass above overrides it.
