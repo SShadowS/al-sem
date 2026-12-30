@@ -1791,7 +1791,7 @@ fn infer_receiver_type_after_values(
 
     // -----------------------------------------------------------------------
     // Step 4b — bare enum-type-name receiver (Task 4, receiver-closure-and-
-    // arg-increments plan — site (G): `"CDO Send on Posting".FromInteger(...)`).
+    // arg-increments plan: a quoted enum name as in `"Room Size".FromInteger(...)`).
     //
     // AL lets an Enum TYPE be referenced by its bare name (quoted or not, no
     // `Enum::` prefix) as a receiver for the TYPE-static surface
@@ -2249,7 +2249,7 @@ fn infer_receiver_type_for_expr(
             }
         }
         // `Enum::Value` / `Enum::"Type"` (Task 4, receiver-closure-and-arg-
-        // increments plan — sites (D)/(F)). By AL grammar construction
+        // increments plan). By AL grammar construction
         // (`qualified_enum_value` in tree-sitter-al's grammar.js), the ONLY
         // legitimate uses of `X::Y` outside the dedicated `database_reference`
         // rule (Database/Page/Report/Codeunit/XmlPort/Query — a SEPARATE
@@ -2646,7 +2646,7 @@ fn infer_compound_member_receiver(
 
     // EnumTypeStatic-as-chain-base (Task 4, receiver-closure-and-arg-
     // increments plan): `Ordinals()`/`Names()` invoked on the enum TYPE
-    // reference itself (`Enum::"Type".Ordinals()`, site (F) in real code) return
+    // reference itself (`Enum::"Type".Ordinals()`, seen in real code) return
     // the SAME `List of [...]` shape as the VALUE-instance chain just above —
     // reuses the identical `enum_chain_return_kind` table (both surfaces agree
     // on Ordinals/Names; only `AsInteger`/`FromInteger` differ between the two
@@ -9236,8 +9236,8 @@ codeunit 50100 "C"
     }
 
     // -----------------------------------------------------------------------
-    // Task 4 (receiver-closure-and-arg-increments plan): enum-shape receivers
-    // — sites (D)/(F)/(G).
+    // Task 4 (receiver-closure-and-arg-increments plan): enum-shape receivers:
+    // an enum value literal, an `Enum::"Type"` reference, a bare enum type name.
     // -----------------------------------------------------------------------
 
     /// Extends `build_test_graph`'s graph with extra objects (Task 4's
@@ -9253,7 +9253,7 @@ codeunit 50100 "C"
         (graph, app)
     }
 
-    /// POSITIVE, site (D) shape: `Booking."Booked By"::Guest.AsInteger()`
+    /// POSITIVE: `Booking."Booked By"::Guest.AsInteger()`
     /// — an enum-VALUE-literal chain (`ExprKind::QualifiedEnum` whose
     /// `enum_type` is the field-access `Booking."Booked By"`, NOT the
     /// literal `Enum` keyword). By grammar construction this is always
@@ -9439,7 +9439,7 @@ codeunit 50100 "C"
         assert_eq!(result, ReceiverType::Unknown);
     }
 
-    /// POSITIVE, site (F) shape: `Enum::"CDO Module Type".Ordinals()` — the
+    /// POSITIVE: `Enum::"CDO Module Type".Ordinals()` — the
     /// `Enum::"Type"` TYPE-reference receiver, existence-checked against a
     /// real `Enum` object in the graph.
     #[test]
@@ -9490,7 +9490,7 @@ codeunit 50100 "C"
         );
     }
 
-    /// NEGATIVE, site (F) shape: `Enum::"No Such Enum".Ordinals()` where NO
+    /// NEGATIVE: `Enum::"No Such Enum".Ordinals()` where NO
     /// `Enum` object anywhere matches the name — the fail-closed existence
     /// check declines rather than trust the raw quoted string blind.
     #[test]
@@ -9526,7 +9526,7 @@ codeunit 50100 "C"
         assert_eq!(result, ReceiverType::Unknown);
     }
 
-    /// POSITIVE, site (G) shape: a bare QUOTED enum-type-name receiver,
+    /// POSITIVE: a bare QUOTED enum-type-name receiver,
     /// `"CDO Send on Posting".FromInteger(...)` — unique Enum match, zero
     /// same-name objects of any other kind, no routine shadow. Reduces to a
     /// single atomic token, so this is tested directly through
@@ -9568,7 +9568,7 @@ codeunit 50100 "C"
         );
     }
 
-    /// POSITIVE, site (G) shape with an UNQUOTED bare name (no spaces) — the
+    /// POSITIVE: the same with an UNQUOTED bare name (no spaces) — the
     /// gate accepts either spelling identically.
     #[test]
     fn bare_unquoted_enum_type_name_resolves_enum_type_static() {

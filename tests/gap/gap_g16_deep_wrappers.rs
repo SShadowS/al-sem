@@ -138,7 +138,7 @@ codeunit 50161 "G16 FilterThenFetch"
     );
 }
 
-/// Get-or-Insert facade: `if Get then exit; Init; Insert` — the record is in a
+/// Get-or-Insert facade: `Reset; if Get then exit; Init; Insert` — the record is in a
 /// defined state after the call either way. One hop (regression guard on the
 /// G-10 summary). NO d11.
 #[test]
@@ -148,6 +148,7 @@ codeunit 50162 "G16 GetOrInsert"
 {
     local procedure MakeSureRowExists(var Kettle: Record "G16 Item")
     begin
+        Kettle.Reset();
         if Kettle.Get('KETTLE') then
             exit;
         Kettle.Init();

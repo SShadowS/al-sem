@@ -4,14 +4,15 @@
 //! - G40: a table extension numbered like a real table of the same app took the
 //!   table's display name in the snapshot's identity table, so the table's name
 //!   matched none of its writes. A name or number no table has now fails the
-//!   question instead of answering `no`.
+//!   question instead of answering `no`. The table's name holds a period, which
+//!   must not be read as `<object>.<member>`.
 //! - G41: a bare `Modify(true)` / `Validate(…)` in a report dataitem trigger
 //!   operates on the dataitem's record.
 
 use std::path::Path;
 use std::process::Command;
 
-const SOURCE: &str = r#"table 50700 "TN Mooring Rates"
+const SOURCE: &str = r#"table 50700 "TN Rates p.Day"
 {
     fields { field(1; Code; Code[20]) { } }
     keys { key(PK; Code) { } }
@@ -25,7 +26,7 @@ table 50701 "TN Other"
         {
             trigger OnValidate()
             var
-                Plan: Record "TN Mooring Rates";
+                Plan: Record "TN Rates p.Day";
             begin
                 Plan.DeleteAll();
             end;
@@ -41,7 +42,7 @@ codeunit 50702 "TN Writers"
 {
     procedure ClearPlan()
     var
-        Plan: Record "TN Mooring Rates";
+        Plan: Record "TN Rates p.Day";
     begin
         Plan.DeleteAll();
     end;
@@ -129,7 +130,7 @@ fn writes_table_names_resolve_and_an_unknown_name_is_refused() {
     // G40: the table's own name and number both find the DeleteAll, though
     // tableextension 50700 shares the table's number.
     assert_eq!(answer("ClearPlan", "writes-table:50700"), "yes");
-    assert_eq!(answer("ClearPlan", "writes-table:TN Mooring Rates"), "yes");
+    assert_eq!(answer("ClearPlan", "writes-table:TN Rates p.Day"), "yes");
 
     // G40: no table of that name: an error, never a `no`.
     let unknown = prove("ClearPlan", "writes-table:TN No Such Table");
@@ -143,7 +144,7 @@ fn writes_table_names_resolve_and_an_unknown_name_is_refused() {
     // Validate runs the field trigger (which deletes the plan).
     assert_eq!(answer("OnAfterGetRecord", "writes-table:TN Other"), "yes");
     assert_eq!(
-        answer("OnAfterGetRecord", "writes-table:TN Mooring Rates"),
+        answer("OnAfterGetRecord", "writes-table:TN Rates p.Day"),
         "yes"
     );
 }

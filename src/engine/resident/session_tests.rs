@@ -599,7 +599,7 @@ fn configured_dispatch_answers_equal_cold_after_b_and_s() {
             &ws,
             "src/Callers.al",
             "codeunit 52808 \"CF Outer\"",
-            "codeunit 52893 \"CF Buttons\"\n{\n    procedure HoldNow()\n    begin\n        Route(true);\n    end;\n\n    local procedure Route(OnHold: Boolean)\n    var\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        if OnHold then\n            Clear(V)\n        else\n            Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n}\n\ncodeunit 52808 \"CF Outer\"",
+            "codeunit 52893 \"CF Buttons\"\n{\n    procedure HoldNow()\n    begin\n        Route(true);\n    end;\n\n    local procedure Route(OnHold: Boolean)\n    var\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        if not OnHold then\n            Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n}\n\ncodeunit 52808 \"CF Outer\"",
         );
         let check = |step: &str, class: Option<ChangeClass>, commits: bool, holds: bool| {
             let rev = pin(&s);

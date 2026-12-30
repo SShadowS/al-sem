@@ -4418,7 +4418,9 @@ enum 50232 "AA Shade" { value(0; Amber) { } value(1; Teal) { } }
 /// Three argument shapes that left a same-arity overload pair
 /// `ambiguousResolved`, each with one reading only:
 /// - an empty text literal where the rival takes an `Integer`: the C6 gate
-///   guards a Text/Code choice, and an Integer cannot take `''`;
+///   guards a Text/Code choice, and an Integer cannot take `''`. The
+///   parameters both overloads share get option values and another `''`,
+///   which must not blur the choice;
 /// - a table's own field named bare, as an argument to another table's
 ///   procedure, over `Enum` / `var Record` (Base Application's Gen. Journal
 ///   Line passes its `"Document Type"` so);
@@ -4455,14 +4457,19 @@ table 50216 "LE Tulip"
 
 table 50210 "LE Flower Bed"
 {
-    fields { field(1; "Bed No."; Integer) { } }
+    fields
+    {
+        field(1; "Bed No."; Integer) { }
+        field(2; Season; Option) { OptionMembers = Autumn,Spring; }
+        field(3; "Open Side"; Option) { OptionMembers = East,West; }
+    }
     keys { key(PK; "Bed No.") { } }
 
     procedure MakeRoom(var Neighbour: Record "LE Flower Bed"; InSun: Boolean) begin end;
     procedure MakeRoom(Tint: Enum "LE Petal Tint"; InSun: Boolean) begin end;
 
-    procedure Sow(Depth: Decimal; Spacing: Integer; Hint: Text) begin end;
-    procedure Sow(Depth: Decimal; Soil: Code[20]; Hint: Text) begin end;
+    procedure Sow(Depth: Decimal; When: Integer; Row: Code[10]; Spacing: Integer; Side: Integer; Hint: Text) begin end;
+    procedure Sow(Depth: Decimal; When: Integer; Row: Code[10]; Soil: Code[20]; Side: Integer; Hint: Text) begin end;
 }
 
 table 50212 "LE Doc"
@@ -4488,7 +4495,7 @@ codeunit 50211 "LE Caller"
     var
         Bed: Record "LE Flower Bed";
     begin
-        Bed.Sow(2.5, '', 'water well');
+        Bed.Sow(2.5, Bed.Season::Spring, '', '', Bed."Open Side"::West, 'water well');
     end;
 
     procedure RefNumber()
@@ -10326,8 +10333,9 @@ fn dependency_body_unknown_ceiling_on_cdo() {
 /// rows. Measured 2026-10-24 on branch 200d679c, the pinned CDO baseline
 /// (`/work/bench/264/cdo-after/REPORT.md`, M2): 12 of 318 interface sites, every
 /// one source-checked:
-/// - CDO's pre- and post-validation codeunit (`CTS-CDN IPrePostValidator`
-///   over `CTS-CDN PrePost Valid. Type`, an own call with a named return);
+/// - a codeunit of the workspace itself
+///   (a dependency interface over a dependency enum,
+///   an own call with a named return);
 /// - document codeunits of a dependency
 ///   (a dependency interface over a dependency enum,
 ///   a parameter of the enum type);

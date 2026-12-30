@@ -8606,10 +8606,14 @@ codeunit 50205 "Unbalanced"
         let src = r#"
 controladdin "Floor.Plan"
 {
+    RequestedHeight = 320;
+
+    event PlanReady();
+
     procedure CountDesks()
     procedure StartWidget(firstText: Text; secondText: Text)
 
-    event PlanReady();
+    event PlanClosed();
 }
 "#;
         let af = parse(src);

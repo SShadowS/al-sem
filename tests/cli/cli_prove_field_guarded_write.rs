@@ -182,6 +182,9 @@ codeunit 50403 "FG Mgt"
     var
         OilLevel: FieldRef;
     begin
+        // No service on Sundays: an exit before the guard leaves the guard as it is.
+        if Date2DWY(Today(), 1) = 7 then
+            exit;
         if not Machine.FieldExist(50) then
             exit;
         OilLevel := Machine.Field(50);

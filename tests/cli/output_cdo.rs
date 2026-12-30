@@ -723,7 +723,7 @@ fn cdo_every_spilled_answer_carries_a_small_summary() {
 /// Core raised 2026-12-19 (ENG-691, the AL a builtin hands over) from 820,000:
 /// new conditional platform-event crossings into the System App's `Filter
 /// Tokens Impl.` (`DoMake*Filter`, from workspace `SetFilter` calls whose text
-/// is unseen) and into CTS-CDN code (its `Round` and `SetFilter` calls) add
+/// is unseen) and into another app's code (its `Round` and `SetFilter` calls) add
 /// entries; IssueReminder's core measured 817,815 -> 831,513 (+1.67 %), whole
 /// 886,319. Approved by the orchestrator (2026-12-19), ~1 % margin.
 ///

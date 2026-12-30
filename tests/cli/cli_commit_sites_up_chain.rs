@@ -11,7 +11,7 @@
 //! dependency code behind which a commit lies (`digest::SITE_ENUMERATED`).
 //!
 //! The program: `Morning` calls `VisitBeds`, which calls the table's `Tend`,
-//! which calls the local `OpenTap`, which commits under an `if` and then runs
+//! which calls the local `OpenTap`, which under one `if` commits and then runs
 //! the dependency codeunit `Tap Driver` (its `OnRun` commits). After that
 //! `Morning` calls `SignIn`, which commits one hop away.
 //!
@@ -50,9 +50,10 @@ const WS_TABLE: &str = r#"table 50410 "Flower Bed"
 
     local procedure OpenTap()
     begin
-        if Rec."Dry Area" > 0 then
+        if Rec."Dry Area" > 0 then begin
             Commit();
-        Codeunit.Run(Codeunit::"Tap Driver");
+            Codeunit.Run(Codeunit::"Tap Driver");
+        end;
     end;
 
     procedure Tend()

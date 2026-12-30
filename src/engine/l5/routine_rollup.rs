@@ -2736,7 +2736,7 @@ impl RoutineRollup {
                 c.rows.push(i);
                 // Round-4 literal routes: only a live row's path (a dead
                 // row's kept witness passes code the literals rule out, as
-                // c15's `HasAccessToModule` prefix did); a crossing with only
+                // c15's prefix did); a crossing with only
                 // dead rows has none.
                 if !e.literal_unreachable
                     && c.prefix_row

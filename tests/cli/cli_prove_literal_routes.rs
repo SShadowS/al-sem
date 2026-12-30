@@ -270,8 +270,9 @@ codeunit 50462 "LN Roots"
 "#;
 
 /// A table whose trigger passes its own `Rec` to a `Variant` (p01):
-/// `OnInsert` calls `Moor`, which calls `MustBeRow(Rec)`, whose `Error` runs
-/// only when the argument is not a record; `PaintName` passes a Text.
+/// `OnInsert` calls `Moor`, which calls `MustBeRow(Rec)` in an `if` condition,
+/// whose `Error` runs only when the argument is not a record; `PaintName`
+/// passes a Text.
 const P01: &str = r#"table 50450 "LR Boat"
 {
     fields { field(1; "Berth No."; Integer) { } }
@@ -284,20 +285,23 @@ const P01: &str = r#"table 50450 "LR Boat"
 
     local procedure Moor()
     begin
-        MustBeRow(Rec);
+        if MustBeRow(Rec) then
+            "Berth No." += 1;
     end;
 
     procedure PaintName()
     var
         BoatName: Text;
     begin
-        MustBeRow(BoatName);
+        if MustBeRow(BoatName) then
+            "Berth No." += 1;
     end;
 
-    local procedure MustBeRow(Cargo: Variant)
+    local procedure MustBeRow(Cargo: Variant): Boolean
     begin
         if not Cargo.IsRecord then
             Error('A berth is kept for a boat from the harbour list.');
+        exit("Berth No." < 40);
     end;
 }
 "#;

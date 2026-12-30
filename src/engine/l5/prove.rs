@@ -3522,9 +3522,9 @@ fn detail_words(fcx: Option<crate::engine::follow_up::Cx>) -> &'static str {
     )
 }
 
-/// A group's `boundary` (`Codeunit CSC Core::IsAppActiveInCompany`, the
-/// unquoted matching key the effect keeps) in the one display, the object
-/// name quoted where it needs it (`Codeunit "CSC Core"::…`, round-3 m04).
+/// A group's `boundary` (`Codeunit X Y::A`, the unquoted matching key the
+/// effect keeps) in the one display, the object name quoted where it needs
+/// it (`Codeunit "X Y"::A`, round-3 m04).
 /// A shape it does not know (a quoted member, no `::`) is left as it is.
 fn quoted_boundary(b: &str) -> String {
     // A chain of crossings is `X::A, Table Y::OnInsert`: each part alone.

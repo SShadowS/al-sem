@@ -82,13 +82,13 @@ codeunit 50902 "CRP Callers"
                 Lifeguard.AdmitSwimmer(Pool);
     end;
 
-    // In the other branch: it does not run before the call.
+    // In the other branch: it stands above the call, but does not run before it.
     procedure OtherBranch(Pool: Record "CRP Pool")
     begin
         if Pool.Heated then
-            Lifeguard.AdmitSwimmer(Pool)
+            Lifeguard.WaterIsSafe(Pool)
         else
-            Lifeguard.WaterIsSafe(Pool);
+            Lifeguard.AdmitSwimmer(Pool);
     end;
 
     // After the call: it does not run before it.

@@ -1712,7 +1712,7 @@ pub(crate) fn cdo_round2_size_ratchets() {
             // loaded-subscriber assumption it rests on (`assumes`, ~4 KB).
             // 391_000 -> 398_000 on 2026-12-19 (ENG-691, measured 394,082 B):
             // new conditional platform-event crossings into the System App's
-            // `Filter Tokens Impl.` and into CTS-CDN code add entries
+            // `Filter Tokens Impl.` and into another app's code add entries
             // (orchestrator's yes, ~1 % margin).
             // 398_000 -> 415_000 on 2026-12-25 (ENG-345, orchestrator's yes, 1 % margin,
             // measured 410,749 B): the errors a platform call raises for some values only, each

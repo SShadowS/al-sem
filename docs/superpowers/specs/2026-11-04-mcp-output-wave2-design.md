@@ -243,7 +243,7 @@ Facts r1 did not have or had wrong. Each is from the runs in Appendix A.
     are the smaller buckets. A table can be lock-only, and a lock can be on an unresolved table.
 11. **G1, on the branch.** `prove "Letter Handler::RunRoute" writes-table:"Letter Log"`:
     `yes`; the last evidence row is the group beyond `Codeunit Parcel-Calc. Rebate::OnRun`; its long
-    `groupPath` runs only through workspace code (`… → Letter Log Mgt.AddEntries →
+    `groupPath` runs only through workspace code (`… → Letter Log Mgt.LogLetterRows →
     implicit-trigger → Letter Log.OnInsert → MoveLetterToBox → SetBoxFromPath`). Its hops print
     `Object.Routine` (dot), not 1d's qualified `Codeunit X::Y`.
 12. **Where the COMMIT is.** Both cases occur: IR's only COMMIT is in a group beyond an entry point
@@ -799,7 +799,7 @@ Rules for the implementer:
 - **2d, fields (A6, B4):** by original op kind. `Insert`, `Modify`: the fields the owning routine
   assigns on that table, a routine-level fact (`ix.row_fields` unions field writes per routine and
   table — other record variables, later assignments, Validate and ModifyAll included), so the
-  wording is exactly that (revision 3, astra 8): `fields AddEntries assigns on this table (not
+  wording is exactly that (revision 3, astra 8): `fields LogLetterRows assigns on this table (not
   operation-specific): Addressee, Sheet No.`; when several owners write the table, one clause per
   owner. `ModifyAll` and `Validate`: the operation's own field argument (a per-op
   fact): `validates: Status (in X::Y)`. `Rename`: `renames (primary key)`. `Delete`, `DeleteAll`,
@@ -831,11 +831,11 @@ Codeunit Letter Desk::IssueReceipt  ws:<file>:<line>
   writes in workspace code (<n> tables and writes on a table not resolved, ‹op counts› operations):
     Letter Log: Insert <n>, Modify <n> — Modify with temp state unknown
       at ws:<file>:<line>
-      path: IssueReceipt → Letter Handler::HandleLetter → RunRoute → Letter Layout Mgt.::WriteAndSend → WriteAndSend(…) → Letter Log Mgt.::AddEntries
-      fields AddEntries assigns: Insert Addressee, Sheet No.
+      path: IssueReceipt → Letter Handler::HandleLetter → RunRoute → Letter Layout Mgt.::WriteAndSend → WriteAndSend(…) → Letter Log Mgt.::LogLetterRows
+      fields LogLetterRows assigns: Insert Addressee, Sheet No.
     Letter Log Enclosure: DeleteAll <n>, Insert <n> — known persistent
       at ws:<file>:<line>
-      path: IssueReceipt → Letter Handler::HandleLetter → RunRoute → Letter Layout Mgt.::WriteAndSend → WriteAndSend(…) → Letter Log Mgt.::AddEntries
+      path: IssueReceipt → Letter Handler::HandleLetter → RunRoute → Letter Layout Mgt.::WriteAndSend → WriteAndSend(…) → Letter Log Mgt.::LogLetterRows
       fields AddEnclosures assigns: Insert Entry No., Weight
     Letter Sheet: Insert <n>, Modify <n> — temp state unknown (also temporary records in workspace code; section below)
       at ws:<file>:<line>
@@ -916,7 +916,7 @@ Major bump from the branch's `/2`: group rows change shape and lists fold. **No 
       "writes": [
         { "op": "DB_INSERT", "opKinds": {"Insert": <n>}, "table": "Letter Log", "tableId": "11111111-…/table/50101",
           "class": "physical", "classReason": "known-persistent", "tempState": "known(false)",
-          "fields": {"AddEntries": ["Addressee", "Sheet No."]},
+          "fields": {"LogLetterRows": ["Addressee", "Sheet No."]},
           "via": ["Letter Handler::HandleLetter", "…"], "anchor": { /* the same witness's terminal */ },
           "paths": [{"hops": [/* §4.4.2 hop */], "terminal": {"operationId": "…", "file": "ws:…", "line": 1}}] },
         { "op": "DB_INSERT", "crossing": "c:1b2c…", "class": "physical", "classReason": "not-joined",
@@ -1079,8 +1079,8 @@ membership rule below, hand-checked against the source):
   coverage: one routine into dependency code; operations ruled out by literal arguments are listed (alsem explain and prove drop them); lines are 1-based
   scope: per operation, one routine into dependency code (alsem explain and prove follow the whole cone); temporary records are not writes; dependencies: <n> apps (--all lists them)
   writes that may persist (<n> tables):
-    Letter Log: Insert <n>, Modify <n> (+ LockTable <n>) — first Insert at ws:<file>:<line> in Codeunit Letter Log Mgt.::AddEntries, through Letter Handler::HandleLetter
-    Letter Log Enclosure: Modify <n>, DeleteAll <n>, Delete <n>, Insert <n> — first DeleteAll at ws:<file>:<line> in Codeunit Letter Log Mgt.::AddEntries, through Letter Handler::HandleLetter
+    Letter Log: Insert <n>, Modify <n> (+ LockTable <n>) — first Insert at ws:<file>:<line> in Codeunit Letter Log Mgt.::LogLetterRows, through Letter Handler::HandleLetter
+    Letter Log Enclosure: Modify <n>, DeleteAll <n>, Delete <n>, Insert <n> — first DeleteAll at ws:<file>:<line> in Codeunit Letter Log Mgt.::LogLetterRows, through Letter Handler::HandleLetter
     Letter Sheet: Insert <n>, Modify <n> (temp state unknown) — first Insert at ws:<file>:<line> in Codeunit Old Courier Dispatcher::GetSheet, through Letter Handler::HandleLetter
     Receipt Draft Header (Base Application): Delete <n>, Modify <n> — first Delete at dep:Base Application:src/Receipts/ReceiptIssue.Codeunit.al:<line> in Codeunit Receipt-Issue::OnRun, through Receipt-Issue::OnRun ‹hop›
     … <n> more tables, one line each

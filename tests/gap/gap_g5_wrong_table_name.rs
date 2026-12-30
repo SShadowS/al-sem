@@ -153,16 +153,19 @@ codeunit 50171 "G5 Garden Diary"
     begin
         if GammaRec.FindSet() then
             repeat
+                FrostNight.Init();
                 FrostNight.Insert();
             until GammaRec.Next() = 0;
 
         if AlphaRec.FindSet() then
             repeat
+                BirdVisit.Init();
                 BirdVisit.Insert();
             until AlphaRec.Next() = 0;
 
         if BetaRec.FindSet() then
             repeat
+                SeedPacket.Init();
                 SeedPacket.Insert();
             until BetaRec.Next() = 0;
     end;

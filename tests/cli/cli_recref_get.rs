@@ -279,6 +279,43 @@ codeunit 50434 "GE Mgt"
         Guarded(R);
     end;
 
+    // Between taking the ID and the Get the whole RecordRef is assigned, from another one on
+    // GE Other.
+    procedure OwnIdAssignedRoot()
+    var
+        Start: Record "GE Entry";
+        Another: Record "GE Other";
+        Elsewhere: RecordRef;
+        WayBack: RecordId;
+        R: RecordRef;
+    begin
+        Elsewhere.GetTable(Another);
+        R.GetTable(Start);
+        WayBack := R.RecordId;
+        R := Elsewhere;
+        R.Get(WayBack);
+        Guarded(R);
+    end;
+
+    // The same assignment with a Variant that holds R.
+    procedure OwnIdAssignedAliasRoot()
+    var
+        Start: Record "GE Entry";
+        Another: Record "GE Other";
+        Elsewhere: RecordRef;
+        WayBack: RecordId;
+        Holder: Variant;
+        R: RecordRef;
+    begin
+        Elsewhere.GetTable(Another);
+        R.GetTable(Start);
+        WayBack := R.RecordId;
+        Holder := R;
+        R := Elsewhere;
+        R.Get(WayBack);
+        Guarded(R);
+    end;
+
     // A record's own ID: its table (GE Entry) has no field named RecordId.
     procedure OwnIdRecordRoot()
     var
@@ -1349,6 +1386,8 @@ fn a_recordref_get_moves_the_table_for_every_reader() {
     // call or a function writes, or an alias in between, may move it anywhere.
     assert_eq!(answer("OwnIdRoot", "GE Log"), "no");
     assert_eq!(answer("OwnIdAliasedRoot", "GE Log"), "no");
+    assert_eq!(answer("OwnIdAssignedRoot", "GE Log"), "no");
+    assert_eq!(answer("OwnIdAssignedAliasRoot", "GE Log"), "no");
     assert_eq!(answer("OwnIdRecordRoot", "GE Log"), "no");
     // ENG-1056: the ID is an ordinary field's content: nothing names a Doc, so no firm `yes`.
     assert_eq!(answer("OwnIdFieldRoot", "GE Log"), "unknown");
