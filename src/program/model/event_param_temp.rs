@@ -220,6 +220,9 @@ pub fn prove_event_param_temps(resolved: &mut Model, callers_left_out: &HashSet<
                         return false;
                     };
                     let site = r.call_sites.iter().find(|c| c.id == cs_id);
+                    if r.record_varies(site.and_then(|cs| cs.source_name_for(i))) {
+                        return false;
+                    }
                     let ts = site.and_then(|cs| cs.source_temp_state_for(i));
                     if is_known_temp(ts) {
                         return true;

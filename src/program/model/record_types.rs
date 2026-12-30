@@ -502,10 +502,7 @@ pub fn resolve_routine_record_types(
             .collect();
         // ENG-246 (Fable r1 F7): only the implicit record (by its row) and an undeclared `xRec`; a declared `Rec` or
         // `xRec` whose table did not resolve is not the object's own record.
-        let xrec_declared = routine
-            .record_variables
-            .iter()
-            .any(|v| !v.is_implicit_rec && v.name.eq_fold_identifier("xrec"));
+        let xrec_declared = declares_xrec(routine);
         for op in routine.record_operations.iter_mut() {
             if op.table_id.is_some() {
                 continue;
@@ -1009,10 +1006,7 @@ pub fn resolve_routine_record_types(
             .filter(|v| v.is_implicit_rec)
             .map(|v| v.name.fold_identifier())
             .collect();
-        let xrec_declared = routine
-            .record_variables
-            .iter()
-            .any(|v| !v.is_implicit_rec && v.name.eq_fold_identifier("xrec"));
+        let xrec_declared = declares_xrec(routine);
         for op in routine.record_operations.iter_mut() {
             let name = &op.record_variable_name;
             if implicit_names.contains(&name.fold_identifier())
@@ -1038,15 +1032,20 @@ pub fn resolve_routine_record_types(
         // ...and so must a call argument that passes the implicit Rec/xRec.
         mark_implicit_rec_bindings(routine, &state);
         // ENG-848: ...and the record that `Rec.Fill()` runs on, but not in a routine with a `with`, where `Rec` may be
-        // a field. A bare `Fill()` keeps its state: which procedure that runs can depend on the build. So does the
-        // call where `Rec` may be another record: `Rec.Fill()` has a stored record's state, `xRec.Fill()` none.
+        // a field. The call where `Rec` may be another record keeps its state: `Rec.Fill()` has a stored record's,
+        // `xRec.Fill()` none. ENG-1306: a bare `Fill()` runs on the same record when it is the table's procedure.
+        // Any other bare call has no use for the state, and one whose procedure the build chooses is open anyway.
         let sure = !unsure && !names_opaque;
         for cs in routine.call_sites.iter_mut().filter(|_| sure) {
-            let on_it = matches!(&cs.callee, PCallee::Member { receiver, .. } if {
-                let name = receiver.trim();
-                implicit_names.contains(&name.fold_identifier())
-                    || (name.eq_fold_identifier("xrec") && !xrec_declared)
-            });
+            let on_it = match &cs.callee {
+                PCallee::Member { receiver, .. } => {
+                    let name = receiver.trim();
+                    implicit_names.contains(&name.fold_identifier())
+                        || (name.eq_fold_identifier("xrec") && !xrec_declared)
+                }
+                PCallee::Bare { .. } => true,
+                _ => false,
+            };
             if on_it {
                 cs.receiver_temp_state = Some(known.clone());
             }
@@ -1076,6 +1075,15 @@ pub(crate) fn record_link_operation(op: &mut ModelRecordOperation) {
         op.temp_state
             .set(Some(crate::program::body::scope::ts_known(false)));
     }
+}
+
+/// Whether `xRec` is a variable here, a record or (ENG-1307) one of another type such as a `RecordRef`, so not the
+/// object's own record.
+fn declares_xrec(routine: &ModelRoutine) -> bool {
+    let records = routine.record_variables.iter();
+    (records.filter(|v| !v.is_implicit_rec).map(|v| &*v.name))
+        .chain(routine.variables.iter().map(|v| &*v.name))
+        .any(|name| name.eq_fold_identifier("xrec"))
 }
 
 /// Set a record variable's temp state to `Known(true)`. ENG-99: a row may be the object

@@ -653,6 +653,17 @@ impl PCallSite {
             .find(|b| b.parameter_index == i)
             .and_then(|b| b.source_temp_state.as_ref())
     }
+
+    /// The name behind [`Self::source_temp_state_for`]: the variable bound to parameter `i`, or the receiver.
+    #[must_use]
+    pub fn source_name_for(&self, i: u32) -> Option<&str> {
+        match &self.callee {
+            PCallee::Member { receiver, .. } if i == RECEIVER_PARAM_INDEX => Some(receiver),
+            _ => (self.argument_bindings.iter())
+                .find(|b| b.parameter_index == i)
+                .and_then(|b| b.source_variable_name.as_deref()),
+        }
+    }
 }
 
 /// MANUAL PartialEq: compares exactly the SERIALIZED L2 contract surface.

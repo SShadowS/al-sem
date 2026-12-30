@@ -3175,6 +3175,7 @@ fn resolved_target(
 /// `base-name-ambiguous`, also as both.
 /// 2.34.0 (ENG-201, additive): `result.globalTriggers`, the assumption `global-triggers-not-followed` and the
 /// blocker kind `global-trigger-not-followed`; 2.33.0 was taken by the filtered document.
+/// Before 2.34.0 was released, ENG-1307 added `own-record-varies-by-build`, also as both.
 pub const PROVE_SCHEMA_VERSION: &str = "2.34.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
