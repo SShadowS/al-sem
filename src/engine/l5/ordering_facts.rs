@@ -354,6 +354,19 @@ pub struct TxnGrade {
     pub grade: HazardGrade,
 }
 
+/// `HTTP Post`, or `a possible HTTP Post` for a call that isn't proved to be made (ENG-809). `None`
+/// without a method.
+pub(crate) fn method_label(io_type: &str, io_detail: &[(String, String)]) -> Option<String> {
+    let get = |key: &str| io_detail.iter().find(|(k, _)| k == key);
+    let (_, method) = get("method")?;
+    let may = if get("possible").is_some() {
+        "a possible "
+    } else {
+        ""
+    };
+    Some(format!("{may}{io_type} {method}"))
+}
+
 /// IO direction from the io_type + detail map (HTTP `method`, FILE `fileOp`).
 fn io_direction_of(io_type: &str, io_detail: &[(String, String)]) -> &'static str {
     let method = io_detail

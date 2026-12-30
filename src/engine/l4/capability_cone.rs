@@ -103,6 +103,9 @@ pub enum CapabilityExtra {
     Http {
         method: String,
         body_arg_source: Option<ValueSource>,
+        /// ENG-809: al-sem can't prove that the routine sends with this method
+        /// ([`super::http_choice`]): who reaches it MAY send, not surely.
+        possible: bool,
     },
     /// StorageExtra (al-sem `model/capability.ts`). Optional key/value sources +
     /// scope (`User` | `Company` | `Module` | `unknown`).
@@ -1012,14 +1015,20 @@ fn make_direct_facts(
 
     // ── http family (al-sem http.ts) ───────────────────────────────────────
     // HttpClient member calls, by the receiver's declared type in any letter case (ENG-325).
-    for cs in &call_sites {
-        let PCallee::Member { receiver, method } = &cs.callee else {
-            continue;
-        };
-        if !receiver_type_of(receiver).eq_fold_identifier("HttpClient") {
-            continue;
+    let http_call = |cs: &PCallSite| match &cs.callee {
+        PCallee::Member { receiver, method }
+            if receiver_type_of(receiver).eq_fold_identifier("HttpClient") =>
+        {
+            http_method(method)
         }
-        let Some(http_method) = http_method(method) else {
+        _ => None,
+    };
+    let http_calls: HashMap<&str, &'static str> = (call_sites.iter())
+        .filter_map(|cs| Some((cs.id.as_str(), http_call(cs)?)))
+        .collect();
+    let possible = super::http_choice::possible_calls(routine, &http_calls);
+    for cs in &call_sites {
+        let Some(http_method) = http_calls.get(cs.id.as_str()).copied() else {
             continue;
         };
         let is_send = http_method == "Send";
@@ -1052,6 +1061,7 @@ fn make_direct_facts(
             extra: Some(CapabilityExtra::Http {
                 method: http_method.to_string(),
                 body_arg_source,
+                possible: possible.contains(cs.id.as_str()),
             }),
         });
     }
@@ -1729,7 +1739,7 @@ fn typed_edge_graph(
 }
 
 /// Dedup key for inherited facts —
-/// `op|resourceKind|resourceId|confidence|tempClass`.
+/// `op|resourceKind|resourceId or HTTP method|confidence|tempClass`.
 ///
 /// ⟨issue 33⟩ The last component is the BINARY temp class
 /// ([`fact_is_known_temp`]) — `kt` for a provably-temporary record operation,
@@ -1755,8 +1765,8 @@ fn typed_edge_graph(
 /// source` yields `static` / `userDynamic` / `configDynamic` / `unresolved`, and
 /// the r3a3 manifest records both `unresolved` and `configDynamic`. It is safe
 /// because **no one of those four values is a prefix of another, and
-/// `resource_id` is only ever a table id, an event id, [`RUN_COMMIT`], [`WRITE_IN_TRY`] or a
-/// `Truncate` error marker ([`truncate_error`]), none of which can contain `|`.** Add a `dynamic` confidence alongside `dynamicX`, or a rid that
+/// `resource_id` is only ever a table id, an event id, [`RUN_COMMIT`], [`WRITE_IN_TRY`], a
+/// `Truncate` error marker ([`truncate_error`]) or an HTTP method, none of which can contain `|`.** Add a `dynamic` confidence alongside `dynamicX`, or a rid that
 /// can carry a `|`, and this breaks.
 ///
 /// What this buys is CONSERVATIVE FOR THE PHYSICAL-WRITE AND PHYSICAL-READ SETS
@@ -1773,12 +1783,19 @@ fn typed_edge_graph(
 /// other inserts on its table. Every representative choice prefers a witness that is NOT a
 /// fresh-key insert ([`dedup_direct`], [`reduce_candidates`], [`candidate_wins`]), so a key's
 /// representative is fresh only when every fact merged into it is.
+///
+/// ENG-809: an HTTP call names no resource, so its method stands there (one of six names: no `|`).
+/// Without it a near GET hides a farther POST, and a policy that forbids POST passes. A call that is
+/// only possible gives way as a fresh-key insert does ([`gives_way`]).
 fn inherited_fact_key(f: &CapabilityFact) -> String {
     format!(
         "{}|{}|{}|{}|{}",
         f.op,
         f.resource_kind,
-        f.resource_id.as_deref().unwrap_or(""),
+        f.resource_id
+            .as_deref()
+            .or_else(|| http_method_of(f))
+            .unwrap_or(""),
         f.confidence,
         if fact_is_known_temp(f) {
             "kt"
@@ -1804,6 +1821,16 @@ pub fn fact_inserts_fresh_platform_key(f: &CapabilityFact) -> bool {
         && f.witness_operation_id
             .as_deref()
             .is_some_and(crate::program::model::workspace::op_inserts_fresh_platform_key)
+}
+
+/// ENG-809: whether a fact with this `extra` is an HTTP call that is only possible.
+pub fn extra_is_possible(extra: Option<&CapabilityExtra>) -> bool {
+    matches!(extra, Some(CapabilityExtra::Http { possible: true, .. }))
+}
+
+/// Whether any other witness of its key stands for the key before `f` does, however far it is.
+fn gives_way(f: &CapabilityFact) -> bool {
+    fact_inserts_fresh_platform_key(f) || extra_is_possible(f.extra.as_ref())
 }
 
 /// Serialize a ValueSource to a stable JSON-ish string for `repKey`
@@ -1896,10 +1923,14 @@ pub(crate) fn extra_to_json(e: &CapabilityExtra) -> serde_json::Value {
         CapabilityExtra::Http {
             method,
             body_arg_source,
+            possible,
         } => {
             let mut m = serde_json::Map::new();
             m.insert("kind".into(), json!("http"));
             m.insert("method".into(), json!(method));
+            if *possible {
+                m.insert("possible".into(), json!(true));
+            }
             if let Some(bs) = body_arg_source {
                 m.insert("bodyArgSource".into(), value_source_to_json(bs));
             }
@@ -2153,6 +2184,9 @@ fn http_method_of(f: &CapabilityFact) -> Option<&str> {
 /// descendants alone, so leaving the rest out changes no row. Empty, with nothing composed,
 /// when the program has no configured site. `direct` is the composition's own map, the
 /// dispatchers' facts in their arms included.
+///
+/// `sure_beside_possible` (ENG-809, for `policy check`): a certain HTTP call stays though code may
+/// make one with the same method, as the report names both. The snapshot file leaves it out.
 pub(crate) fn compose_arm_facts(
     typed: &[TypedEdge],
     platform: &PlatformSites,
@@ -2160,6 +2194,7 @@ pub(crate) fn compose_arm_facts(
     direct: &dyn DirectFacts,
     routines: &[ModelRoutine],
     code: &InheritedFacts,
+    sure_beside_possible: bool,
 ) -> InheritedFacts {
     if configured.sites.is_empty() {
         return InheritedFacts::default();
@@ -2212,28 +2247,10 @@ pub(crate) fn compose_arm_facts(
         .filter(|r| members.contains(&r.id))
         .map(|r| r.id.clone())
         .collect();
-    let mut direct_full: HashMap<String, Vec<CapabilityFact>> = members
+    let direct_full: HashMap<String, Vec<CapabilityFact>> = members
         .iter()
         .filter_map(|id| Some((id.clone(), direct.facts(id)?.to_vec())))
         .collect();
-    // `inherited_fact_key` leaves an HTTP call's method out, so a code GET would hide an arm's
-    // POST, which a policy forbids by its method. Where the members use two methods or more,
-    // the method stands in the empty `resource_id` while both sides are composed.
-    let by_method = {
-        let methods: HashSet<&str> = direct_full
-            .values()
-            .flatten()
-            .filter_map(http_method_of)
-            .collect();
-        methods.len() > 1
-    };
-    if by_method {
-        for f in direct_full.values_mut().flatten() {
-            if let Some(m) = http_method_of(f).map(str::to_string) {
-                f.resource_id = Some(m);
-            }
-        }
-    }
     // Facts only: the coverage is thrown away.
     let compose = |edges: &[TypedEdge], configured: &_| {
         compose_cone_over_graph_retained(
@@ -2254,29 +2271,11 @@ pub(crate) fn compose_arm_facts(
         .raw
     };
     // No configured site: the dispatchers' facts in their arms stay in.
-    let all = compose(&uncut, &Default::default());
-    let arms = if by_method {
-        // Subtracted against `code` itself, the rows a policy reads beside these: a code HTTP
-        // fact counts at its own method. A code POST that `code` keeps no row of (a nearer GET
-        // has its key) hides no arm POST (sol r2 #2).
-        let at_method = |f: &CapabilityFact| match http_method_of(f) {
-            Some(m) if f.resource_kind == "http" => {
-                let mut g = f.clone();
-                g.resource_id = None;
-                format!("{}|{m}", inherited_fact_key(&g))
-            }
-            _ => inherited_fact_key(f),
-        };
-        let mut arms = all.into_arms(code, at_method);
-        arms.edit_reps(|f| {
-            if f.resource_kind == "http" {
-                f.resource_id = None;
-            }
+    let possible = |f: &CapabilityFact| extra_is_possible(f.extra.as_ref());
+    let arms =
+        compose(&uncut, &Default::default()).into_arms(code, inherited_fact_key, |by_code, arm| {
+            sure_beside_possible && possible(by_code) && !possible(arm)
         });
-        arms
-    } else {
-        all.into_arms(code, inherited_fact_key)
-    };
     if crate::engine::census::enabled() {
         eprintln!(
             "[retained-census] witness.arm_subjects={} witness.arm_facts={} witness.arm_bytes={}",
@@ -2539,9 +2538,8 @@ fn dedup_direct(facts: &[CapabilityFact]) -> BTreeMap<String, Arc<CapabilityFact
     for f in facts.iter().filter(|f| !is_producer(f)) {
         let k = inherited_fact_key(f);
         match byk.get(&k) {
-            Some(cur)
-                if (fact_inserts_fresh_platform_key(f), rep_key(f))
-                    >= (fact_inserts_fresh_platform_key(cur), rep_key(cur)) => {}
+            // (A procedure in two `#if` arms has the facts of both.)
+            Some(cur) if (gives_way(f), rep_key(f)) >= (gives_way(cur), rep_key(cur)) => {}
             _ => {
                 byk.insert(k, f);
             }
@@ -2673,7 +2671,7 @@ struct CoverageCone {
 /// The per-key witness rule of a routine's inherited output: min dist wins;
 /// equal dist → smaller edgeSortKey of the first hop wins. Mirrors
 /// inheritedFactsForSingleton. `cur`: the current winner's `(rep, dist, first hop)`.
-/// ENG-464: before both, a fresh-key insert loses to any other witness ([`inherited_fact_key`]).
+/// ENG-464, ENG-809: before both, one that [`gives_way`] loses to any other witness.
 fn candidate_wins(
     rep: &CapabilityFact,
     dist: usize,
@@ -2682,10 +2680,7 @@ fn candidate_wins(
 ) -> bool {
     match cur {
         None => true,
-        Some((r, d, e)) => {
-            (fact_inserts_fresh_platform_key(rep), dist, &edge.sort_key)
-                < (fact_inserts_fresh_platform_key(r), d, &e.sort_key)
-        }
+        Some((r, d, e)) => (gives_way(rep), dist, &edge.sort_key) < (gives_way(r), d, &e.sort_key),
     }
 }
 
@@ -3286,10 +3281,10 @@ impl<'c> Cand<'c> {
             CandEntry::Succ(e) => &e.rep_key,
         }
     }
-    fn fresh(&self) -> bool {
+    fn gives_way(&self) -> bool {
         match &self.entry {
-            CandEntry::Owned(e) => fact_inserts_fresh_platform_key(&e.rep),
-            CandEntry::Succ(e) => fact_inserts_fresh_platform_key(&e.rep),
+            CandEntry::Owned(e) => gives_way(&e.rep),
+            CandEntry::Succ(e) => gives_way(&e.rep),
         }
     }
     fn into_entry(self) -> (Arc<str>, ConeFactEntry) {
@@ -3328,9 +3323,9 @@ fn reduce_candidates(mut cands: Vec<Cand<'_>>) -> (Vec<Cand<'_>>, u64) {
         let mut win = Cand { key, entry };
         while let Some(next) = it.next_if(|c| c.key() == win.key()) {
             tiebreaks += 1;
-            // ENG-464: a fresh-key insert loses to any other witness first (`inherited_fact_key`).
-            if (next.fresh(), next.dist(), next.rep_key())
-                < (win.fresh(), win.dist(), win.rep_key())
+            // ENG-464, ENG-809: one that gives way loses to any other witness first.
+            if (next.gives_way(), next.dist(), next.rep_key())
+                < (win.gives_way(), win.dist(), win.rep_key())
             {
                 // The winner's entry under the first candidate's key.
                 win.entry = next.entry;
@@ -7460,6 +7455,7 @@ pub(crate) fn build_r3a3_source_base_with_arms(resolved: &Model) -> R3a3SourceBa
         &base.direct_full,
         &base.ws_routines,
         &base.raw,
+        false,
     );
     base.raw.set_arms(arms);
     base

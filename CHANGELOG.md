@@ -76,7 +76,7 @@ exit code 2 (ENG-268). A build that reads the violations of `policy check` can f
 | `analyze` / with `--with-evidence` | 1.0.0 / 2.0.0 | **3.0.0 / 3.1.0** |
 | `prove` / with a filter | 2.11.0 / 2.12.0 | 2.34.0 / 2.35.0 |
 | `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.3.0 (4.4.0, 3.17.0) |
-| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.4.0 (4.5.0, 3.8.0, 2.7.0) |
+| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.5.0 (4.6.0, 3.9.0, 2.8.0) |
 | `explain` | `al-sem.explain/4` | `al-sem.explain/5` |
 | `fingerprint --routine` | 2.0.0 | 2.1.0 |
 | snapshot file (`payload.snapshotSchemaVersion`) | 5 | 6 (5 is still read) |
@@ -122,6 +122,11 @@ line says so where it was not asked, or where it answered right.
 - `prove` can say a wrong `no` for a page that has another name in some build (`#if` around its header). An extension
   that names the second one and sets `DeleteAllowed` or `ModifyAllowed` back to `true` is not seen, so al-sem takes it
   that no user can delete or change a row there (ENG-1269).
+- An app can still write to a table that has moved to another app through its old name: table `Crate` has moved and is
+  `Basket` there, and the code says `C: Record Crate` and `C.Insert(true)`. Business Central then runs `Basket`'s
+  `OnInsert`, the subscribers of `Basket`'s insert events, and the global database trigger when it is switched on for
+  `Basket` (measured). `prove` can say a WRONG `no` for each of the three, and a wrong `yes` for `Crate`'s own `OnInsert`,
+  which does not run. 3.1.0 does the same (ENG-1321).
 - `no, except may via global trigger` is such a `no` too: in the JSON `answer` is `no`, and `globalTriggers`,
   `assumptions` and `scope.analysis` say that it is not firm.
   An app can make the change log always log further tables (event `OnAfterIsAlwaysLoggedTable`). `prove` doesn't read
@@ -229,11 +234,19 @@ line says so where it was not asked, or where it answered right.
 - `callers-have-pending-writes` reads a check such as `if Shelf.IsTemporary() then exit` only in an event subscriber, and
   only on a parameter called `Rec`. With another name, or in a procedure that is called, it says `yes` also when every
   record handed over is temporary, though nothing is written then. `writes-table` doesn't have this fault (ENG-1290).
+- An isolated event (`[IntegrationEvent(false, false, true)]`) that is raised while no write is open ends its own
+  transaction (measured). `callers-have-pending-writes` still counts what its subscribers wrote as open for the code after
+  the raise, so it can say a wrong `yes` there. 3.1.0 does the same (ENG-1322).
 - `alsem policy check`: a rule on `capability.resource.http.method`, such as one that forbids `Post`, doesn't see the
   method of a request sent with `HttpClient.Send`. al-sem knows that call only as `Send`, so the rule passes also when the
   request is a POST. To catch these calls too, let the rule name `Send` as well (ENG-1292).
 - `writes-table` says `yes` for a write in a subscriber whose codeunit is bound by hand
   (`EventSubscriberInstance = Manual`), also where no code binds it (ENG-563).
+- `callers-have-pending-writes` can say a WRONG `yes` when a page extension's own `OnOpenPage` trigger first leaves with
+  `if Rec.IsTemporary() then exit` and the table declares a procedure `IsTemporary` of its own. al-sem doesn't read which
+  way that procedure decides; `unknown` would be right. 3.1.0 does the same (ENG-1290).
+- An HTTP method can be shown as only "possible" although nothing but an `Error` can stop the procedure before the call.
+  "Certain" would be right there (ENG-1320).
 - When code writes a single row (`Insert`, `Modify`, `Delete`, `Rename`), `callers-have-pending-writes` can say `yes` in
   code that runs before Business Central opens that write: a subscriber of the `OnBefore…` event, the table's own
   trigger, a table extension's `OnBefore…` or `On…` trigger (such as `OnBeforeModify` and `OnModify`), and what these
@@ -343,6 +356,36 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Fixed (ENG-1315: a table that moved to another app keeps its number)
+
+- A check such as `if R.Number <> Database::Mill.Basket then exit;` compares table numbers. A table that moved to another
+  app (`ObsoleteState = Moved`) keeps its number there, under another namespace and perhaps another name. `alsem` compared
+  the names and took them for two tables, so `prove` could say `no` for code that runs. It now compares the numbers, where
+  both tables are loaded. Between names with a namespace the fault came with ENG-1302 and was never released; between names
+  without one, where the move also changed the name, 3.1.0 has it too.
+- With a namespace on either side, a check now rules a table out only when both tables are loaded and each name written
+  with a namespace surely means its table. While an app isn't loaded, such a name surely means only a table that every build
+  has, and only when each app that misses something has that table itself or depends directly on its app. Where that fails,
+  `prove` says `yes` or `unknown` for code that the check may skip. Load all packages to get the `no`.
+- While an app isn't loaded, a record declared as `Mill.Crate` may also be of a table whose own name is `"Mill.Crate"`, so
+  such a check doesn't rule its table out either. And `Database::Crate` handed on as a number, or compared with one, then
+  has no known number: its `using` may mean the missing app's table. `prove` could say `no` there for code that runs. The
+  same holds with `--single-app`, which reads the tables of your own app only.
+- `writes-table` got a quick `no` where each table read of the asked name or number is `TableType = Temporary`. An app that
+  isn't loaded, or that `--single-app` leaves out, may have a stored table of the name, or of the number when the table has
+  moved there. The quick `no`, by name or by number, now needs every app. Without them the answer can be `unknown`, also
+  when only the platform's `System` package is missing. A package that is older than the needed version, or whose symbols
+  can't be read, counts as missing. A table marked as moved or removed, in any build, gets no quick `no` either: the app
+  it moved to may need yours, and then nothing says that it is missing. Where al-sem can't tell (its `Access` differs
+  between builds, or its text was rebuilt from a package's symbols), the table counts as marked.
+- Known limit: a name without a namespace stands for the loaded object of that name, also where a `using` means one in an
+  app that isn't loaded or that `--single-app` leaves out: in a record's type, `TableNo`, `SourceTable`, `extends`,
+  `RecordRef.Open`, `Codeunit.Run`, a check on a `RecordRef`'s number, a table event's subscriber and the setup of global
+  triggers. The same goes for the number of a table of ours that moved to such an app (`RecordRef.Open(50710)`), and for a
+  loaded table whose package is older than the needed version. `prove` can then say `no` for code that runs, as in 3.1.0
+  (ENG-1316). What a routine does is judged without the apps in `.alpackages` that the project doesn't need, also where one
+  has a table of the same name; only the `callers-` questions see their calls.
+
 ### Changed (ENG-1302: an object named with its namespace is the one of that namespace)
 
 - `Codeunit::Mill.Crane`, `Page::Mill.Board`, `Database::Mill.Crate` and `part(Sub; Mill.Board)` are now read with their
@@ -357,8 +400,8 @@ line says so where it was not asked, or where it answered right.
   isn't loaded or isn't surely the one meant, the link is a candidate (`linked-page-not-resolved`,
   `namespace-not-decided`) instead of a reference to a field of another page's table, as in 3.1.0.
 - A check on the table a `RecordRef` or a `Variant` holds (`if R.Number <> Database::Mill.Crate then exit;`) compares
-  whole names when both have a namespace: two different ones are two tables. Two equal ones may still be two tables,
-  since two apps that don't know each other may each have a `Mill.Crate`. With a namespace on one side only, it may be
+  whole names when both have a namespace: two different ones are two tables where their numbers differ (ENG-1315). Two
+  equal ones may still be two tables, since two apps that don't know each other may each have a `Mill.Crate`. With a namespace on one side only, it may be
   the same table or another. In both cases `prove` counts the code on either side of the check as code that may run. In
   3.1.0 a record declared with its namespace and a check written without one were two different tables.
 - A table's number that is handed on as a value and written with its namespace is no longer told apart from others.
@@ -842,6 +885,59 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
   call only now say "a platform call or division" and "whether that happens here is not known".
 - **`alsem policy check`:** a rule of your own on `capability.resourceKind: error` now also fires for such a division,
   though it fails only for some values.
+
+### Fixed (ENG-809: a policy on one HTTP method missed it behind a nearer call with another)
+
+- Of the HTTP calls that a routine reaches through others, al-sem could keep only the nearest, whatever its method. So a
+  rule of `alsem policy check` that forbids `Post` (`capability.resource.http.method: Post`) passed a routine that calls
+  something with a `Get` first and something with a `Post` behind it, or one shared procedure that makes both. alsem
+  3.1.0 did too. Now each method counts, so such a rule can report routines that passed before.
+- **Such a report can mean "may send", and then says so.** A call without that mark is certain: apart from the
+  exceptions below, every run of the procedure that makes it sends with this method, unless an error or the `Quit`,
+  `Skip` or `Break` of a running report or XMLport stops the run. "Possible" means that al-sem couldn't prove that; it
+  doesn't mean that the call is unlikely. That is so for a shared procedure with `case Verb of`, and for most calls under
+  an `if` or `while`, or after an `exit` under one, unless every way sends with the same method. It is also so after
+  another call under a condition when that call hands on anything but a written-out text or whole number, or when the
+  procedure stands in a report or an XMLport or sees a variable of one.
+  - The exceptions, where the method stays certain: in a procedure with one method, a run that doesn't send because of a
+    test for an empty text (`if Url = '' then exit`) or of a stored record's `Get` by fixed values (`Setup.Get()`), when
+    no other condition stands around that test; a `for` or
+    `foreach` with nothing to run over, unless its body always leaves the procedure; and a call in only one arm of an
+    `#if`.
+  - The report then has `confidence.level: "possible"` instead of `"likely"`, its text says `may send Post: ...`, and the
+    rule's summary counts it in `routinesMatchedPossible` ("all only possible" when no report is certain).
+    Many reports that were certain before are marked so now.
+  - It still counts as a match, never as passed, and the level of a SARIF result and `--fail-on` go by the severity as
+    before.
+  - A rule that names no method ("any HTTP") has no such mark. One that names several has it when no single call is
+    certain, though one of them may surely be sent.
+  - When only a configured workflow reaches the rule's methods, the report is certain if the workflow surely sends one of
+    them, and says `sends Get only if such a workflow is set up`. When other code may send one of the rule's methods, but
+    surely sends none, the report is "possible", and also names a workflow that surely sends one, with the method.
+  - In the JSON a finding has `configuredWorkflow` when a workflow adds a method: the `name` of the workflow's codeunit,
+    the methods that it `sends` surely and other code doesn't surely send, and in `maySend` those that only it may send.
+    A report that is certain by other code can have it too. When a workflow surely sends one method, or other code sends
+    or may send one, the text doesn't name those in `maySend`.
+  - The JSON of `alsem digest` has `detail.possible: "true"` (schema 5.5.0; with `--schema 4`, `3` or `2` it is
+    4.6.0, 3.9.0 or 2.8.0), the file of `alsem fingerprint` `extra.possible: true`, and `d47-io-unsafe-txn` and
+    `d51-retry-side-effect-duplication` say "a possible HTTP Post". The text of `alsem digest`, `alsem explain` and
+    `alsem impact` don't show it, nor does `d48`.
+- Known limits: the mark is only about the procedure that makes the call. al-sem doesn't look at the conditions in its
+  callers yet, nor at the method they pass (ENG-1303). A routine that calls `Pass(Url, Verb::Get)` is reported for every
+  method in `Pass`, as "may send". With `if Kind = 1 then Hand()`, or an arm of a `case` that calls `Hand`, the one call
+  in `Hand` counts as certain for the caller too.
+- For `Client.Send` the reported method is `Send`: al-sem doesn't read the method set in the request, so a rule on `Post`
+  doesn't see such a request (ENG-1292).
+- `alsem digest` and `alsem explain` left such a farther call out too when its URL was another one. They list it
+  now if it stands in your own code, so the number of HTTP places in `explain` and of effects in `digest` can go up. A
+  farther call with the same method and another URL is listed when it is certain and the nearer one only possible;
+  otherwise it can still be missing there.
+- `alsem analyze` with the detector `d47-io-unsafe-txn` (off by default) can report more: it now sees a `Post` before a
+  `Commit()` that a nearer `Get` hid.
+- The file that `alsem fingerprint` writes can hold more inherited HTTP entries for a routine: one per method, and per how
+  much of the URL is known. The ids and hashes of your routines don't change by it, and `alsem diff` reports nothing for
+  such an added entry, so a file you kept can still be compared. `alsem diff` only compares whether a
+  routine sends HTTP at all: it reports neither a changed method, nor a changed URL, nor a changed "possible" mark.
 
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
@@ -2472,8 +2568,8 @@ ends, and shows what both clients printed.
 ### Fixed (ENG-1047: writes to a table declared `TableType = Temporary`)
 
 - Such a write never reaches the database, also through a `RecordRef` whose table is not known, so the
-  answer can be `no`. This needs every loaded declaration of the table to say so in every build. A
-  declaration that is missing or cannot be read changes nothing.
+  answer can be `no`. This needs every app loaded, a table that isn't marked as moved or removed
+  (ENG-1315), and every declaration of the table to say so in every build.
 
 ### Fixed (ENG-1026: a call with an `#if` inside it)
 

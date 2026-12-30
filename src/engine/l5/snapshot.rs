@@ -180,6 +180,9 @@ pub enum SnapCapabilityExtra {
         method: String,
         #[serde(rename = "bodyArgSource", skip_serializing_if = "Option::is_none")]
         body_arg_source: Option<SnapValueSource>,
+        /// ENG-809: written only when the call isn't proved to be made.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        possible: bool,
     },
     #[serde(rename = "storage")]
     Storage {
@@ -257,9 +260,11 @@ fn snap_capability_extra(e: &CapabilityExtra) -> SnapCapabilityExtra {
         CapabilityExtra::Http {
             method,
             body_arg_source,
+            possible,
         } => SnapCapabilityExtra::Http {
             method: method.clone(),
             body_arg_source: body_arg_source.as_ref().map(snap_value_source),
+            possible: *possible,
         },
         CapabilityExtra::Storage {
             key_arg_source,

@@ -107,7 +107,8 @@ fn answers(t: &tempfile::TempDir, asks: &[(String, &str)]) -> Vec<String> {
     let ws = t.path().join("ws");
     let jobs: Vec<_> = (asks.iter())
         .map(|(routine, question)| {
-            let mut argv = vec!["prove", ws.to_str().unwrap(), routine, question];
+            let mut argv = vec!["prove", ws.to_str().unwrap(), routine];
+            argv.extend(question.split_whitespace());
             if question.starts_with("callers-") {
                 argv.push("--no-dependents");
             }
@@ -427,36 +428,38 @@ fn guards(number: usize, name: &str, held: &str, checked: &str) -> String {
 }
 
 /// A check rules a table out only when both names say so: two plain ones, or two whole ones. With a
-/// namespace on one side, the same last name may be either table.
+/// namespace on one side, the same last name may be either table. While one of the two isn't loaded its
+/// number isn't known, so nothing is ruled out (ENG-1315).
 #[test]
 fn a_check_on_a_record_refs_table_compares_whole_names() {
-    let mut files = Vec::new();
-    let mut rows = Vec::new();
-    for (i, (h, held)) in SPELLINGS.iter().enumerate() {
-        for (j, (c, checked)) in SPELLINGS.iter().enumerate() {
-            let name = format!("{h}{c}");
-            files.push(guards(50440 + i * 3 + j, &name, held, checked));
-            let other_table = held.contains('.') && checked.contains('.') && held != checked;
-            let same_plain = held == checked && !held.contains('.');
-            for (way, no) in [
-                ("CaseRef", false),
-                ("CaseVar", same_plain),
-                ("OnlyRef", false),
-                ("OnlyVar", other_table),
-                ("ExitRef", other_table),
-                ("ExitVar", false),
-            ] {
-                let want = if no { "no" } else { "yes" };
-                rows.push((
-                    format!("Codeunit \"{name}\"::Ask{way}"),
-                    "writes-table:Log",
-                    want,
-                ));
+    for loaded in [true, false] {
+        let mut files = Vec::new();
+        let mut rows = Vec::new();
+        for (i, (h, held)) in SPELLINGS.iter().enumerate() {
+            for (j, (c, checked)) in SPELLINGS.iter().enumerate() {
+                let name = format!("{h}{c}");
+                files.push(guards(50440 + i * 3 + j, &name, held, checked));
+                let whole = held.contains('.') && checked.contains('.');
+                let other_table = loaded && whole && held != checked;
+                let same_plain = held == checked && !held.contains('.');
+                for (way, no) in [
+                    ("CaseRef", false),
+                    ("CaseVar", same_plain),
+                    ("OnlyRef", false),
+                    ("OnlyVar", other_table),
+                    ("ExitRef", other_table),
+                    ("ExitVar", false),
+                ] {
+                    let want = if no { "no" } else { "yes" };
+                    rows.push((
+                        format!("Codeunit \"{name}\"::Ask{way}"),
+                        "writes-table:Log",
+                        want,
+                    ));
+                }
             }
         }
-    }
-    let files: Vec<&str> = files.iter().map(String::as_str).collect();
-    for loaded in [true, false] {
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
         let what = if loaded { "both loaded" } else { "ours alone" };
         check(what, &workspace(false, loaded, &files), &rows);
     }
@@ -578,25 +581,29 @@ fn a_quoted_namespace_part_is_compared_as_it_is_written() {
         // Our namespace's table `"Mill.Crate"`, named with and without it.
         (r#""Mill.Crate""#, r#"Harbour."Mill.Crate""#, None),
     ];
-    let mut files = Vec::new();
-    let mut rows = Vec::new();
-    for (i, (held, checked, same)) in pairs.into_iter().enumerate() {
-        let name = format!("Pair{i}");
-        files.push(guards(50440 + i, &name, held, checked));
-        for (way, no) in [
-            ("CaseVar", same == Some(true)),
-            ("OnlyVar", same == Some(false)),
-            ("ExitRef", same == Some(false)),
-        ] {
-            rows.push((
-                format!("Codeunit \"{name}\"::Ask{way}"),
-                "writes-table:Log",
-                if no { "no" } else { "yes" },
-            ));
+    // Another table is sure only where Mill's is loaded too (ENG-1315).
+    for loaded in [true, false] {
+        let mut files = Vec::new();
+        let mut rows = Vec::new();
+        for (i, (held, checked, same)) in pairs.into_iter().enumerate() {
+            let name = format!("Pair{i}");
+            files.push(guards(50440 + i, &name, held, checked));
+            for (way, no) in [
+                ("CaseVar", same == Some(true)),
+                ("OnlyVar", loaded && same == Some(false)),
+                ("ExitRef", loaded && same == Some(false)),
+            ] {
+                rows.push((
+                    format!("Codeunit \"{name}\"::Ask{way}"),
+                    "writes-table:Log",
+                    if no { "no" } else { "yes" },
+                ));
+            }
         }
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let what = format!("quoted, Mill loaded: {loaded}");
+        check(&what, &workspace(false, loaded, &files), &rows);
     }
-    let files: Vec<&str> = files.iter().map(String::as_str).collect();
-    check("quoted", &workspace(false, false, &files), &rows);
 
     // The dot in the name of a table that is loaded is no namespace's.
     let table = "table 50480 \"Mill.Crate\" { fields { field(1; No; Integer) { } } }\n";
@@ -1430,15 +1437,23 @@ fn a_tables_number_named_with_a_namespace_equals_no_other_for_sure() {
             check(&format!("{handed} against {checked}"), &t, &rows);
         }
     }
-    // Two plain names are compared as before.
+    // Two plain names are equal while every app is loaded. Without one, no such number is known: right is
+    // still `no` (one file, one name), and al-sem said it before ENG-1315.
     let code = VALUES.replace("@A", "Crate").replace("@B", "Crate");
+    let both = |want| ["AskSkip", "AskSkipIf"].map(|r| (ask(r), "writes-table:Log", want));
     check(
-        "plain",
+        "plain, an app missing",
         &workspace(false, false, &[&code]),
-        &[
-            (ask("AskSkip"), "writes-table:Log", "no"),
-            (ask("AskSkipIf"), "writes-table:Log", "no"),
-        ],
+        &both("yes"),
+    );
+    let ours = "namespace Harbour;\n".to_string()
+        + &[LOG, &code, &objects("Harbour", 50400, false)]
+            .concat()
+            .replace("namespace Harbour;\n", "");
+    check(
+        "plain, all loaded",
+        &program(&[("ws", "", &ours)]),
+        &both("no"),
     );
 }
 
@@ -1522,4 +1537,487 @@ codeunit 50401 Asker
         let t = workspace(false, false, &[&code.replace('@', ns)]);
         check(ns, &t, &[(ask("Put"), "may-commit", "yes")]);
     }
+}
+
+/// ENG-1315: a table moved to another app (`ObsoleteState = Moved`) keeps its number there, under another
+/// namespace or name, and `R.Number` is compared by number. Two names are two tables only when a table
+/// of each is loaded and the numbers differ in every build. alc 18.0.41 takes a record of the moved
+/// table beside a check on the new one, and refuses `Database::` with the moved one (AL0797).
+#[test]
+fn a_moved_table_keeps_its_number_under_another_name() {
+    let fields = "fields { field(1; No; Integer) { } }";
+    let moved = "ObsoleteState = Moved;\n    ObsoleteReason = 'x';\n    MovedTo = '13021302-0000-4000-8000-000000000430';";
+    let table = |n: u32, name: &str, more: &str| {
+        format!("table {n} {name}\n{{\n    {more}\n    {fields}\n}}\n")
+    };
+    let new = [
+        "namespace Mill;\n".to_string(),
+        table(50710, "Crate", ""),
+        table(50711, "Basket", ""),
+        table(50713, "Tub", ""),
+        table(50715, "Vat", ""),
+    ]
+    .concat();
+    let old = [
+        "namespace Quay;\n".to_string(),
+        table(50710, "Crate", moved),
+        table(50711, "Hamper", moved),
+        table(50712, "Tub", moved),
+        "#if ODD\n".to_string(),
+        table(50714, "Vat", moved),
+        "#else\n".to_string(),
+        table(50715, "Vat", moved),
+        "#endif\n".to_string(),
+    ]
+    .concat();
+    let porter = "namespace Quay;
+codeunit 50720 Porter
+{
+    procedure Hold(var R: RecordRef)
+    var
+        C: Record Quay.Crate;
+    begin
+        R.GetTable(C);
+    end;
+}
+";
+    let hands_on = "namespace Harbour;
+codeunit 50460 Asker
+{
+    procedure Go()
+    var
+        P: Codeunit Quay.Porter;
+        R: RecordRef;
+    begin
+        P.Hold(R);
+        Check(R);
+    end;
+
+    local procedure Check(R: RecordRef)
+    begin
+        if R.Number <> Database::Mill.Crate then
+            exit;
+        Commit();
+    end;
+}
+";
+    let mut files = vec![LOG.to_string(), hands_on.to_string()];
+    let mut rows = vec![(ask("Go"), "may-commit", "yes")];
+    let pairs = [
+        ("SameName", "Quay.Crate", "Mill.Crate", "yes"),
+        ("NewName", "Quay.Hamper", "Mill.Basket", "yes"),
+        ("OtherTable", "Quay.Hamper", "Mill.Crate", "no"),
+        ("NewNumber", "Quay.Tub", "Mill.Tub", "no"),
+        ("NumberByBuild", "Quay.Vat", "Mill.Vat", "yes"),
+        ("NotLoaded", "Quay.Crate", "Mill.Ghost", "yes"),
+    ];
+    for (i, (name, held, checked, want)) in pairs.into_iter().enumerate() {
+        files.push(guards(50440 + i, name, held, checked));
+        for way in ["ExitRef", "OnlyVar"] {
+            rows.push((
+                format!("Codeunit \"{name}\"::Ask{way}"),
+                "writes-table:Log",
+                want,
+            ));
+        }
+    }
+    // One namespace line for the whole file.
+    let ours = files.concat().replace("namespace Harbour;\n", "");
+    let ours = format!("namespace Harbour;\n{ours}");
+    let t = program(&[
+        ("ws", "mill quay port", &ours),
+        ("mill", "", &new),
+        ("quay", "mill", &old),
+        ("port", "quay", porter),
+    ]);
+    check("moved", &t, &rows);
+}
+
+/// While an app is missing (`gone`), a whole name means the loaded table only where the compiler would
+/// refuse a second one: our own app or one we declare has it, in every build, and it isn't `Internal`.
+/// Alc 18.0.41: AL0275 for `Mill.Crate` in two declared apps.
+#[test]
+fn while_an_app_is_missing_a_whole_name_means_a_declared_apps_table() {
+    let table = |n: u32, name: &str, more: &str| {
+        format!(
+            "table {n} {name}\n{{\n    {more}\n    fields {{ field(1; No; Integer) {{ }} }}\n}}\n"
+        )
+    };
+    let mill = "namespace Mill;\n".to_string() + &table(50710, "Crate", "");
+    let quay = [
+        "namespace Quay;\n".to_string(),
+        table(50711, "Sack", ""),
+        table(50712, "Keg", "Access = Internal;"),
+        "#if ODD\n".to_string(),
+        table(50713, "Cask", ""),
+        "#endif\n".to_string(),
+    ]
+    .concat();
+    let pairs = [
+        ("Declared", r#"Quay."Sack""#, "Mill.Crate"),
+        ("OurOwn", r#"Harbour."Bin""#, "Mill.Crate"),
+        ("OurHidden", r#"Harbour."Chest""#, "Mill.Crate"),
+        ("Hidden", r#"Quay."Keg""#, "Mill.Crate"),
+        ("OneBuild", r#"Quay."Cask""#, "Mill.Crate"),
+        // The same without quotes. The model lost them, so this may be a table `"Quay.Sack"` of `gone`.
+        // Right is `no` for the first three; ENG-1288 keeps the quotes and can say it again.
+        ("DeclaredBare", "Quay.Sack", "Mill.Crate"),
+        ("OurOwnBare", "Harbour.Bin", "Mill.Crate"),
+        ("OurHiddenBare", "Harbour.Chest", "Mill.Crate"),
+        ("HiddenBare", "Quay.Keg", "Mill.Crate"),
+        ("OneBuildBare", "Quay.Cask", "Mill.Crate"),
+    ];
+    let mut files = vec![
+        LOG.to_string(),
+        table(50461, "Bin", ""),
+        table(50462, "Chest", "Access = Internal;"),
+    ];
+    for (i, (name, held, checked)) in pairs.into_iter().enumerate() {
+        files.push(guards(50440 + i, name, held, checked));
+    }
+    let ours =
+        "namespace Harbour;\n".to_string() + &files.concat().replace("namespace Harbour;\n", "");
+    // (what `port` needs, the answers for `pairs`): an app that lacks `gone` and doesn't declare the
+    // tables' apps may write their names for `gone`'s tables. Right for the first three is `no`
+    // with it too: our own code wrote both names. Which app wrote a name isn't kept, so al-sem says `yes`.
+    for (port, want) in [
+        ("quay", ["no", "no", "no", "yes", "yes"]),
+        ("gone", ["yes", "yes", "yes", "yes", "yes"]),
+    ] {
+        let want = want.into_iter().chain(["yes"; 5]);
+        let t = program(&[
+            ("ws", "mill quay port gone", &ours),
+            ("mill", "", &mill),
+            ("quay", "", &quay),
+            ("port", port, "codeunit 50720 Porter\n{\n}\n"),
+        ]);
+        let rows: Vec<_> = (pairs.iter().zip(want))
+            .map(|((name, ..), want)| {
+                let ask = format!("Codeunit \"{name}\"::AskExitRef");
+                (ask, "writes-table:Log", want)
+            })
+            .collect();
+        check(port, &t, &rows);
+    }
+}
+
+/// The same without namespaces: only the name changed on the move. Our own code can't name the moved
+/// table then (AL0797), but an app compiled before the move still hands a record of it on.
+#[test]
+fn a_moved_table_without_a_namespace_keeps_its_number_too() {
+    let table = |n: u32, name: &str, more: &str| {
+        format!(
+            "table {n} {name}\n{{\n    {more}\n    fields {{ field(1; No; Integer) {{ }} }}\n}}\n"
+        )
+    };
+    let moved = "ObsoleteState = Moved;\n    MovedTo = '13021302-0000-4000-8000-000000000430';";
+    let old = table(50710, "Crate", moved) + &table(50711, "Sack", "");
+    let hold = |n: u32, name: &str| {
+        format!(
+            "codeunit {n} Hold{name}\n{{\n    procedure Hold(var R: RecordRef)\n    var\n        C: Record {name};\n    begin\n        R.GetTable(C);\n    end;\n}}\n"
+        )
+    };
+    let go = |name: &str| {
+        format!(
+            "    procedure Go{name}()\n    var\n        P: Codeunit Hold{name};\n        R: RecordRef;\n    begin\n        P.Hold(R);\n        Check(R);\n    end;\n"
+        )
+    };
+    let ours = format!(
+        "codeunit 50460 Asker\n{{\n{}{}    local procedure Check(R: RecordRef)\n    begin\n        if R.Number <> Database::Basket then\n            exit;\n        Commit();\n    end;\n}}\n",
+        go("Crate"),
+        go("Sack")
+    );
+    // `gone` is declared and not loaded, by us or by `port`, which doesn't declare Basket's app: two
+    // lone names are still two tables, a loaded one or not.
+    let lone = LOG.replace("namespace Harbour;\n", "")
+        + &table(50461, "Bin", "")
+        + &guards(50440, "Lone", "Bin", "Ghost").replace("namespace Harbour;\n", "");
+    let ours = ours + &lone;
+    for (needs, port_needs) in [
+        ("mill quay port", "quay"),
+        ("mill quay port gone", "quay"),
+        ("mill quay port gone", "quay gone"),
+    ] {
+        let t = program(&[
+            ("ws", needs, &ours),
+            ("mill", "", &table(50710, "Basket", "")),
+            ("quay", "mill", &old),
+            (
+                "port",
+                port_needs,
+                &(hold(50720, "Crate") + &hold(50721, "Sack")),
+            ),
+        ]);
+        check(
+            &format!("{needs}, port: {port_needs}"),
+            &t,
+            &[
+                (ask("GoCrate"), "may-commit", "yes"),
+                (ask("GoSack"), "may-commit", "no"),
+                (
+                    r#"Codeunit "Lone"::AskExitRef"#.to_string(),
+                    "writes-table:Log",
+                    "no",
+                ),
+            ],
+        );
+    }
+}
+
+/// `gone` is missing. Its `Quay.Vat` may be the table that moved to `Mill.Crate`; the loaded `Vat` has a
+/// namespace that depends on the build, so it doesn't settle which table `Quay.Vat` is.
+#[test]
+fn a_loaded_table_whose_namespace_is_not_known_does_not_settle_a_whole_name() {
+    let table = |n: u32, name: &str| {
+        format!("table {n} {name}\n{{\n    fields {{ field(1; No; Integer) {{ }} }}\n}}\n")
+    };
+    let pairs = [
+        ("Unclear", r#"Quay."Vat""#, "Mill.Crate", "yes"),
+        ("Clear", r#"Quay."Sack""#, "Mill.Crate", "no"),
+        // One name without a namespace: the `using` may mean `gone`'s Basket, with Sack's number. Right
+        // is then `yes`; al-sem says `no`, as before ENG-1315 (ENG-1316).
+        ("OnePlain", r#"Quay."Sack""#, "Basket", "no"),
+        // Without quotes on the held name. Right is `no` for the first; ENG-1288 can say it again. The
+        // second is right by accident (the lost quotes, not the `using`): no guard for ENG-1316.
+        ("ClearBare", "Quay.Sack", "Mill.Crate", "yes"),
+        ("OnePlainBare", "Quay.Sack", "Basket", "yes"),
+        // Only a table extension is loaded under the name; its number is no table's.
+        ("Extension", r#"Quay."Lid""#, "Mill.Crate", "yes"),
+    ];
+    let mut ours = "namespace Harbour;\nusing Gone;\n".to_string();
+    ours += &LOG.replace("namespace Harbour;\n", "");
+    ours += "tableextension 50461 Lid extends Mill.Crate\n{\n    fields { field(50461; Top; Integer) { } }\n}\n";
+    for (i, (name, held, checked, _)) in pairs.into_iter().enumerate() {
+        ours += &guards(50440 + i, name, held, checked).replace("namespace Harbour;\n", "");
+    }
+    let mill = "namespace Mill;\n".to_string() + &table(50710, "Crate") + &table(50715, "Basket");
+    let quay = "namespace Quay;\n".to_string() + &table(50711, "Sack");
+    let reed = "#if ODD\nnamespace Quay;\n#else\nnamespace Reed;\n#endif\n".to_string()
+        + &table(50714, "Vat");
+    let t = program(&[
+        ("ws", "mill quay reed gone", &ours),
+        ("mill", "", &mill),
+        ("quay", "", &quay),
+        ("reed", "", &reed),
+    ]);
+    let rows: Vec<_> = (pairs.into_iter())
+        .map(|(name, .., want)| {
+            let ask = format!("Codeunit \"{name}\"::AskExitRef");
+            (ask, "writes-table:Log", want)
+        })
+        .collect();
+    check("gone is missing", &t, &rows);
+}
+
+/// `Record "Mill.Crate"` is a table of that very name, not the `Crate` of `Mill`. Two loaded apps have
+/// one, both moved away, so the record's table isn't settled: Quay's is `Mill.Tub` now.
+#[test]
+fn a_moved_table_with_a_dot_in_its_name_keeps_its_number() {
+    let table = |n: u32, name: &str, more: &str| {
+        format!(
+            "table {n} {name}\n{{\n    {more}\n    fields {{ field(1; No; Integer) {{ }} }}\n}}\n"
+        )
+    };
+    let moved = "ObsoleteState = Moved;\n    MovedTo = '13021302-0000-4000-8000-000000000430';";
+    let hold = |n: u32, name: &str, table: &str| {
+        format!(
+            "codeunit {n} Hold{name}\n{{\n    procedure Hold(var R: RecordRef)\n    var\n        C: Record {table};\n    begin\n        R.GetTable(C);\n    end;\n}}\n"
+        )
+    };
+    let go = |name: &str| {
+        format!(
+            "    procedure Go{name}()\n    var\n        P: Codeunit Hold{name};\n        R: RecordRef;\n    begin\n        P.Hold(R);\n        Check(R);\n    end;\n"
+        )
+    };
+    let ours = format!(
+        "namespace Harbour;\nusing Pier;\ncodeunit 50460 Asker\n{{\n{}{}    local procedure Check(R: RecordRef)\n    begin\n        if R.Number <> Database::Mill.Tub then\n            exit;\n        Commit();\n    end;\n}}\n",
+        go("Dotted"),
+        go("Sack")
+    );
+    let mill =
+        "namespace Mill;\n".to_string() + &table(50710, "Tub", "") + &table(50716, "Crate", "");
+    let quay = "namespace Quay;\n".to_string()
+        + &table(50710, "\"Mill.Crate\"", moved)
+        + &table(50712, "Sack", "");
+    let reed = "namespace Reed;\n".to_string() + &table(50711, "\"Mill.Crate\"", moved);
+    let port = "namespace Pier;\nusing Quay;\n".to_string()
+        + &hold(50720, "Dotted", "\"Mill.Crate\"")
+        + &hold(50721, "Sack", "Sack");
+    let t = program(&[
+        ("ws", "mill quay reed port", &ours),
+        ("mill", "", &mill),
+        ("quay", "mill", &quay),
+        ("reed", "mill", &reed),
+        ("port", "quay reed", &port),
+    ]);
+    check(
+        "a dot in the name",
+        &t,
+        &[
+            (ask("GoDotted"), "may-commit", "yes"),
+            (ask("GoSack"), "may-commit", "no"),
+        ],
+    );
+
+    // The dotted table's app `gone` isn't loaded: the loaded `Crate` of `Mill` doesn't settle the name.
+    let port = "namespace Pier;\nusing Gone;\n".to_string()
+        + &hold(50720, "Dotted", "\"Mill.Crate\"")
+        + &hold(50721, "Sack", "Mill.\"Crate\"");
+    let t = program(&[
+        ("ws", "mill port gone", &ours),
+        ("mill", "", &mill),
+        ("port", "gone mill", &port),
+    ]);
+    check(
+        "a dot in the name of a missing app's table",
+        &t,
+        &[
+            (ask("GoDotted"), "may-commit", "yes"),
+            (ask("GoSack"), "may-commit", "no"),
+        ],
+    );
+
+    // `--single-app` reads our own tables only, so the package's dotted table isn't known there either.
+    let ours = "namespace Mill;\nusing Gone;\n".to_string()
+        + &table(50710, "Tub", "")
+        + &table(50716, "Crate", "")
+        + "codeunit 50460 Asker\n{\n    procedure Go()\n    var\n        C: Record \"Mill.Crate\";\n        R: RecordRef;\n    begin\n        R.GetTable(C);\n        Check(R);\n    end;\n\n    local procedure Check(R: RecordRef)\n    begin\n        if R.Number <> Database::Mill.Tub then\n            exit;\n        Commit();\n    end;\n}\n";
+    let gone = "namespace Gone;\n".to_string() + &table(50710, "\"Mill.Crate\"", moved);
+    check(
+        "a dot in the name, --single-app",
+        &program(&[("ws", "gone", &ours), ("gone", "", &gone)]),
+        &[
+            (ask("Go"), "may-commit", "yes"),
+            (ask("Go"), "may-commit --single-app", "yes"),
+        ],
+    );
+}
+
+/// `Database::Basket` handed on as a number, or compared with one. While `gone` is missing the `using`
+/// may mean its Basket, whose number isn't known; 50715 is the loaded one's.
+#[test]
+fn a_table_number_handed_on_is_known_only_with_every_app_loaded() {
+    let ours = "namespace Harbour;\nusing Gone;\ncodeunit 50460 Asker\n{\n    procedure Handed()\n    begin\n        Take(Database::Basket);\n    end;\n\n    procedure Compared()\n    begin\n        Match(50711);\n    end;\n\n    local procedure Take(T: Integer)\n    begin\n        if T <> 50711 then\n            exit;\n        Commit();\n    end;\n\n    local procedure Match(T: Integer)\n    begin\n        if T <> Database::Basket then\n            exit;\n        Commit();\n    end;\n}\n";
+    let mill =
+        "namespace Mill;\ntable 50715 Basket\n{\n    fields { field(1; No; Integer) { } }\n}\n";
+    for (needs, using, want) in [("mill gone", "Gone", "yes"), ("mill", "Mill", "no")] {
+        let ours = ours.replace("using Gone", &format!("using {using}"));
+        let t = program(&[("ws", needs, &ours), ("mill", "", mill)]);
+        check(
+            needs,
+            &t,
+            &[
+                (ask("Handed"), "may-commit", want),
+                (ask("Compared"), "may-commit", want),
+            ],
+        );
+    }
+
+    // Every package is there, but `--single-app` reads our own tables only: `Crate` is Mill's (50520),
+    // not our own of the namespace Harbour (50420).
+    let ours = ours
+        .replace(
+            "namespace Harbour;\nusing Gone;",
+            "namespace Pier;\nusing Mill;",
+        )
+        .replace("Basket", "Crate")
+        .replace("50711", "50520");
+    let row = |r| (ask(r), "may-commit --single-app", "yes");
+    check(
+        "single-app",
+        &workspace(false, true, &[&ours]),
+        &[row("Handed"), row("Compared")],
+    );
+}
+
+/// A table that is always temporary is never written (ENG-1047), but only where `prove` reads every app: one
+/// that it doesn't read may have a stored table of the name, which may be digits, or of the number, when ours
+/// has moved there (alc 18.0.41 accepts a temporary one that moved to a stored one).
+#[test]
+fn a_temporary_table_is_never_written_only_with_every_app_loaded() {
+    let table = |n, name, kind| {
+        format!("table {n} {name}\n{{\n{kind}    fields {{ field(1; No; Integer) {{ }} }}\n}}\n")
+    };
+    let kind = "    TableType = Temporary;\n";
+    let moved = format!(
+        "{kind}    ObsoleteState = Moved;\n    ObsoleteReason = 'moved';\n    MovedTo = '13021302-0000-4000-8000-{:012}';\n",
+        "mill".bytes().map(u32::from).sum::<u32>()
+    );
+    let ours = format!(
+        "namespace Harbour;\n{}{}{}{}codeunit 50460 Asker\n{{\n    procedure Into(var R: RecordRef)\n    begin\n        R.Insert();\n    end;\n}}\n",
+        table(50420, "Basket", kind),
+        table(50421, "Tray", kind),
+        table(50422, "\"007\"", kind),
+        table(50716, "Crate", &moved),
+    );
+    let mill = format!(
+        "namespace Mill;\n{}{}{}",
+        table(50715, "Basket", ""),
+        table(50717, "\"007\"", ""),
+        table(50716, "Crate", "")
+    );
+    let row = |question, want| (ask("Into"), question, want);
+    check(
+        "every app loaded, and --single-app",
+        &program(&[("ws", "mill", &ours), ("mill", "", &mill)]),
+        &[
+            row("writes-table:Basket", "unknown"),
+            row("writes-table:Tray", "no"),
+            row("writes-table:50420", "no"),
+            row("writes-table:Basket --single-app", "unknown"),
+            row("writes-table:007 --single-app", "unknown"),
+            row("writes-table:50716 --single-app", "unknown"),
+        ],
+    );
+    check(
+        "an app not loaded",
+        &program(&[("ws", "mill", &ours)]),
+        &[
+            row("writes-table:Basket", "unknown"),
+            row("writes-table:007", "unknown"),
+            row("writes-table:50716", "unknown"),
+            // Right is `no`, but al-sem doesn't know every app here.
+            row("writes-table:Tray", "unknown"),
+            row("writes-table:50420", "unknown"),
+        ],
+    );
+}
+
+/// The app a table moved to may need ours, and then nothing in ours says that it isn't loaded (alc 18.0.41
+/// accepts such a table without a dependency). Its table is stored, under the same number.
+#[test]
+fn a_temporary_table_that_may_have_moved_can_be_written() {
+    let table = |n, name, marks| {
+        format!(
+            "table {n} {name}\n{{\n    TableType = Temporary;\n{marks}    fields {{ field(1; No; Integer) {{ }} }}\n}}\n"
+        )
+    };
+    let moved = "    ObsoleteState = Moved;\n    ObsoleteReason = 'moved';\n    MovedTo = '13021302-0000-4000-8000-000000000001';\n";
+    let ours = format!(
+        "namespace Harbour;\n{}{}{}{}#if OLD\n{}#else\n{}#endif\ncodeunit 50460 Asker\n{{\n    procedure Into(var R: RecordRef)\n    begin\n        R.Insert();\n    end;\n}}\n",
+        table(50420, "Tray", ""),
+        table(
+            50421,
+            "Later",
+            "    ObsoleteState = PendingMove;\n    ObsoleteReason = 'moves';\n    MovedTo = '13021302-0000-4000-8000-000000000001';\n"
+        ),
+        table(50422, "Crate", moved),
+        table(50423, "Arm", &format!("#if MOVED\n{moved}#endif\n")),
+        table(50424, "Copy", ""),
+        table(50424, "Copy", moved),
+    );
+    let row = |question, want| (ask("Into"), question, want);
+    check(
+        "a moved table, its new app not declared",
+        &program(&[("ws", "", &ours)]),
+        &[
+            row("writes-table:50422", "unknown"),
+            row("writes-table:Crate", "unknown"),
+            row("writes-table:50423", "unknown"),
+            row("writes-table:50424", "unknown"),
+            row("writes-table:50420", "no"),
+            row("writes-table:Tray", "no"),
+            row("writes-table:50421", "no"),
+        ],
+    );
 }

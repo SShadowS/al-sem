@@ -4955,6 +4955,8 @@ pub fn project_digest_document(
     // `refutableGuarantees` (the labels valid for refutation, written only
     // when one is; a label not listed is descriptive only), and the summary
     // row's `guaranteeLabels`.
+    // 3.9.0 / 2.8.0 (ENG-809, additive): an HTTP row's `detail.possible`, `"true"` when it isn't proved
+    // that the routine sends with this method.
     // 3.8.0 / 2.7.0 (ENG-1243, additive): the `testCoverage.uncovered[].reason` `possible-path`.
     // 3.7.0 (ENG-201, additive): a table answer's `globalTriggers` (`--writes-table`).
     // 3.6.0 / 2.6.0 (ENG-345): an entry's `summary.errorsForSomeValues`, not in `kinds.errors`;
@@ -4966,7 +4968,7 @@ pub fn project_digest_document(
     let table_answers = v3.as_ref().map(|v| v.table_answers);
     env.insert(
         "schemaVersion".into(),
-        if v3.is_some() { "3.8.0" } else { "2.7.0" }.into(),
+        if v3.is_some() { "3.9.0" } else { "2.8.0" }.into(),
     );
 
     // The block goes in after the null drop, so its `ratio: null` survives; the

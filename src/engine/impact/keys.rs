@@ -156,7 +156,11 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// shrink or grow.
 /// 47 (ENG-1302):`Codeunit::A.X` and the like name X only when it is surely in the
 /// namespace A, so a routine's effects may grow or shrink and its coverage may become partial.
-pub const SUMMARY_SCHEMA: u32 = 47;
+/// 48 (ENG-809): a routine has an inherited HTTP fact per method, so a call that a nearer one with
+/// another method hid is read too, and a routine may gain the key `HTTP|`.
+/// 49 (ENG-1315): a check on a `RecordRef`'s table compares numbers, so an effect behind one that was
+/// taken for dead may stay.
+pub const SUMMARY_SCHEMA: u32 = 49;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

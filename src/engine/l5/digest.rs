@@ -158,6 +158,7 @@ fn resource_display_by(
 
 /// `effectDetailOf` (effect-taxonomy.ts). Returns an ORDERED list of (key, value)
 /// pairs in insertion order: resourceId, resourceDisplay, (eventClass|method|storageOp), fileOp.
+/// ENG-809: `possible` after a `method` that isn't proved to be sent (`l4::http_choice`).
 fn effect_detail_of(
     fact: &Fact,
     stable_id_to_display: &HashMap<String, String>,
@@ -177,8 +178,13 @@ fn effect_detail_of(
             // `fact.extra.eventClass !== undefined` — always present on the event variant.
             detail.push(("eventClass".to_string(), event_class.clone()));
         }
-        Some(SnapCapabilityExtra::Http { method, .. }) => {
+        Some(SnapCapabilityExtra::Http {
+            method, possible, ..
+        }) => {
             detail.push(("method".to_string(), method.clone()));
+            if *possible {
+                detail.push(("possible".to_string(), "true".to_string()));
+            }
         }
         Some(SnapCapabilityExtra::Storage { .. }) => {
             detail.push(("storageOp".to_string(), fact.op().to_string()));
@@ -3016,7 +3022,8 @@ fn walk_marking<'i>(
 /// only the cone's representative (fact 1 of the 2026-11-05 output review).
 ///
 /// The cone keeps ONE inherited fact per key (`inherited_fact_key`): for a
-/// resource-less kind that is one fact per root, the nearest. Its witness
+/// resource-less kind that is one fact per root, the nearest (for HTTP one per
+/// method and per how well the URL is known). Its witness
 /// ([`reconstruct_witness_paths`]) follows only that fact's first hop, to the
 /// nearest carriers. That answers "does the root commit?", but a COMMIT's
 /// rows are read as the root's commit SITES (`explain`'s `commits:` list and

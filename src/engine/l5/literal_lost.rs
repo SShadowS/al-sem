@@ -196,8 +196,11 @@ impl<'a> LiteralReach<'a> {
             let i = self.flow.index_of(f);
             i.is_some_and(|i| self.flow.binds_behind_a_check(i))
         });
+        let numbers = self.flow.numbers();
         let mixed = |held: &TSet, set: &[String]| {
-            binds_behind_a_check && !violates(held, true, set) && !violates(held, false, set)
+            binds_behind_a_check
+                && !violates(held, true, set, numbers)
+                && !violates(held, false, set, numbers)
         };
         reached.1.iter().any(|(&f, states)| {
             let params = self.tables.get(f).map(|t| &t.by_site);
@@ -643,6 +646,7 @@ impl<'r, 'a> Reasons<'r, 'a> {
                     .flat_map(|c| [c.id.as_str(), c.operation_id.as_str()])
                     .chain(r.record_operations.iter().map(|o| o.id.as_str()))
                     .chain(r.operation_sites.iter().map(|o| o.id.as_str()));
+                let numbers = self.known.flow.numbers();
                 for id in ids {
                     let by_param = self
                         .known
@@ -650,7 +654,7 @@ impl<'r, 'a> Reasons<'r, 'a> {
                         .iter()
                         .find_map(|(j, m, s)| {
                             let held = b.tables.iter().find(|(k, _)| k == j).map(|(_, t)| t)?;
-                            violates(held, *m, s).then(|| (self.words(*m, s), Some(*j)))
+                            violates(held, *m, s, numbers).then(|| (self.words(*m, s), Some(*j)))
                         });
                     let hit = by_param.or_else(|| {
                         let reqs = self.known.guards.get(f)?.get(id)?;
@@ -660,7 +664,7 @@ impl<'r, 'a> Reasons<'r, 'a> {
                                 Atom::Param(j) => Some(*j),
                                 _ => None,
                             });
-                            violates(&held, true, s).then(|| (self.words(true, s), param))
+                            violates(&held, true, s, numbers).then(|| (self.words(true, s), param))
                         })
                     });
                     if let Some((words, param)) = hit {

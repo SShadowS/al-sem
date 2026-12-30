@@ -38,6 +38,13 @@ impl Model {
         self.calls.expression_called.contains(&r.id) || self.events.graph.lost_code.may_call(r)
     }
 
+    /// ENG-1315: whether the model's tables are those of every app the workspace needs: no package is
+    /// missing, and the model isn't of the workspace alone. Ask it before a loaded table's name says
+    /// which number it has.
+    pub(crate) fn has_every_app(&self) -> bool {
+        !self.calls.dependencies_left_out
+    }
+
     /// THE role rule ([`role_of_app_guid`]). No primary app => every row is primary.
     #[must_use]
     pub fn role_of_app(&self, app_guid: &str) -> Role {

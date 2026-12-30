@@ -11,7 +11,7 @@
 //!
 //! The 3 finding variants reuse the engine's existing `fingerprint_of`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::engine::gate::policy::policy_types::{
     NotJudged, PolicyDoc, Predicate, PredicateValue, Rule, RuleRunSummary,
@@ -23,7 +23,8 @@ use crate::engine::gate::policy::predicate_fields::{
     FieldEvalContext, FieldIndexes, RuleFact, WriteFact,
 };
 use crate::engine::l4::capability_cone::{
-    CapabilityFact, capability_via_for_edge_kind, configured_fact_test,
+    CapabilityExtra, CapabilityFact, capability_via_for_edge_kind, configured_fact_test,
+    extra_is_possible,
 };
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{FactRef, InheritedFacts, InheritedSlice};
@@ -31,12 +32,14 @@ use crate::engine::l5::cross_rules::UnseenCaller;
 use crate::engine::l5::detectors::d65::{
     RuleKey, TableKey, applied, check_before, checked_by_number, names_field, surely_without,
 };
-use crate::engine::l5::finding::{Evidence, Finding, FindingConfidence, SourceAnchor};
+use crate::engine::l5::finding::{
+    ConfidenceEvidence, Evidence, Finding, FindingConfidence, SourceAnchor,
+};
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::rules_index::{FieldWriters, RulesIndex, Writer};
 use crate::engine::root_classification::{RootClassification, classification_per_id};
-use crate::program::impact_graph::configured_dispatch::ONLY_CONFIGURED;
+use crate::program::impact_graph::configured_dispatch::{DISPATCHER, ONLY_CONFIGURED};
 use crate::program::model::calls::{ConfiguredSites, PlatformSites, runs_by_build};
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::events::EventSymbol;
@@ -51,6 +54,9 @@ pub struct PolicyRunResult {
     pub policy_version: i64,
     pub rule_summaries: Vec<RuleRunSummary>,
     pub findings: Vec<Finding>,
+    /// ENG-809: per finding (`root_cause_key`) on a rule that asks for the HTTP method, the
+    /// matched calls that only a configured workflow reaches; no entry without one.
+    pub workflow: BTreeMap<String, WorkflowCalls>,
     /// Policy-stage diagnostics (rule-threw warnings). Always empty for the corpus
     /// (no rule throws under the goldens), but carried for envelope parity.
     pub diagnostics: Vec<PolicyDiagnostic>,
@@ -476,6 +482,7 @@ pub(crate) fn routines_with_facts_read(model: &Model, policy: &PolicyDoc) -> BTr
 /// every counter counts workspace routines.
 pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
     let mut findings: Vec<Finding> = Vec::new();
+    let mut workflow: BTreeMap<String, WorkflowCalls> = BTreeMap::new();
     let mut rule_summaries: Vec<RuleRunSummary> = Vec::new();
     // Always empty: al-sem pushes a `detect`-stage warning when a rule's predicate
     // evaluation THROWS, but Rust predicate evaluation is total (it cannot throw),
@@ -504,6 +511,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             rule_id: rule.id.clone(),
             routines_evaluated: 0,
             routines_matched: 0,
+            routines_matched_possible: 0,
             routines_skipped_coverage: 0,
             routines_skipped_unknown: 0,
             routines_passed: 0,
@@ -531,6 +539,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             continue;
         }
 
+        let by_method = asks_the_method(rule);
         for routine in &sorted_routines {
             summary.routines_evaluated += 1;
 
@@ -610,9 +619,21 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
                 }
             }
 
+            drop_second_rows(model, &routine.id, by_method, &mut matched_facts);
             if !matched_facts.is_empty() {
                 summary.routines_matched += 1;
-                rule_findings.push(emit_match_finding(rule, routine, model, &matched_facts));
+                let note =
+                    (by_method.then(|| method_note(model, &routine.id, &matched_facts))).flatten();
+                summary.routines_matched_possible +=
+                    usize::from(note.as_ref().is_some_and(|n| n.possible));
+                let finding = emit_match_finding(rule, routine, model, &matched_facts, note);
+                if by_method {
+                    let calls = workflow_calls(model, &routine.id, &matched_facts);
+                    if !calls.sends.is_empty() || !calls.may_send.is_empty() {
+                        workflow.insert(finding.root_cause_key.clone(), calls);
+                    }
+                }
+                rule_findings.push(finding);
             } else if saw_unknown || model.may_match(rule, routine) {
                 summary.routines_skipped_unknown += 1;
                 let why = if saw_unknown { UNKNOWN_FACT } else { BY_BUILD };
@@ -640,6 +661,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
     RunOutput {
         rule_summaries,
         findings,
+        workflow,
         diagnostics,
     }
 }
@@ -648,6 +670,8 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
 pub struct RunOutput {
     pub rule_summaries: Vec<RuleRunSummary>,
     pub findings: Vec<Finding>,
+    /// [`PolicyRunResult::workflow`].
+    pub workflow: BTreeMap<String, WorkflowCalls>,
     pub diagnostics: Vec<PolicyDiagnostic>,
 }
 
@@ -953,14 +977,151 @@ fn build_primary_location(routine: &ModelRoutine) -> SourceAnchor {
     }
 }
 
+/// ENG-809: whether `f` is an HTTP call that is only possible (`l4::http_choice`).
+fn is_possible(f: &FactRef<'_>) -> bool {
+    extra_is_possible(f.extra())
+}
+
+/// How the text of a possible call starts ([`may_send`]).
+pub(super) const MAY_SEND: &str = "may send ";
+
+/// Whether `rule` asks for the HTTP method. One that doesn't ("any HTTP") gets no word about it: of
+/// `if Push then Client.Post(..) else Client.Get(..)` neither method is certain, but a request is.
+fn asks_the_method(rule: &Rule) -> bool {
+    fn names(p: &Predicate) -> bool {
+        match p {
+            Predicate::Field { field, .. } => field == "capability.resource.http.method",
+            Predicate::All { children } | Predicate::Any { children } => children.iter().any(names),
+            Predicate::Not { child } => names(child),
+        }
+    }
+    names(&rule.when) || rule.except.as_ref().is_some_and(names)
+}
+
+/// The methods of the HTTP calls in `facts`; another fact has none.
+fn methods_of<'a>(facts: impl IntoIterator<Item = FactRef<'a>>) -> BTreeSet<String> {
+    (facts.into_iter())
+        .filter_map(|f| match f.extra() {
+            Some(CapabilityExtra::Http { method, .. }) => Some(method.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn listed(methods: &BTreeSet<String>) -> String {
+    let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
+    methods.join(", ")
+}
+
+/// `may send Post, Put: ...`, for the HTTP calls `facts`.
+fn may_send(facts: &[FactRef<'_>]) -> String {
+    format!(
+        "{MAY_SEND}{}: alsem can't prove which method is sent, or whether it is sent",
+        listed(&methods_of(facts.iter().copied()))
+    )
+}
+
+/// How the text of a certain call starts that only a configured workflow reaches.
+pub(super) const SENDS: &str = "sends ";
+
+/// What each text about a configured workflow's call says.
+const IF_SET_UP: &str = "only if such a workflow is set up";
+
+/// What a configured workflow's HTTP calls add to a report on what code sends.
+#[derive(Debug, Default)]
+pub struct WorkflowCalls {
+    /// The methods that it surely sends, and code doesn't surely.
+    pub sends: BTreeSet<String>,
+    /// Those that only it may send.
+    pub may_send: BTreeSet<String>,
+}
+
+fn workflow_calls(model: &PolicyModel, id: &str, matched: &[FactRef<'_>]) -> WorkflowCalls {
+    let (configured, code): (Vec<FactRef<'_>>, Vec<FactRef<'_>>) =
+        (matched.iter().copied()).partition(|f| model.only_configured(id, f));
+    let sure = |facts: &[FactRef<'_>]| -> BTreeSet<String> {
+        methods_of(facts.iter().copied().filter(|f| !is_possible(f)))
+    };
+    let sends = &sure(&configured) - &sure(&code);
+    let may_send = &(&methods_of(configured) - &sends) - &methods_of(code);
+    WorkflowCalls { sends, may_send }
+}
+
+/// ENG-809: a workflow's certain call has a row beside code's possible one with the same method
+/// (`compose_arm_facts`), so that the report can name both. It isn't counted for a rule that doesn't
+/// ask for the method, nor when code surely sends with that method too. Only among the facts that match:
+/// a rule on `capability.via` can match the workflow's row alone.
+fn drop_second_rows(
+    model: &PolicyModel,
+    id: &str,
+    by_method: bool,
+    matched: &mut Vec<FactRef<'_>>,
+) {
+    let code: Vec<FactRef<'_>> = (matched.iter().copied())
+        .filter(|f| !model.only_configured(id, f))
+        .collect();
+    let sure = methods_of(code.iter().copied().filter(|f| !is_possible(f)));
+    let inherited = |f: &FactRef<'_>| matches!(f, FactRef::Inherited(_));
+    matched.retain(|f| {
+        let method = methods_of([*f]);
+        let second = !method.is_empty()
+            && inherited(f)
+            && model.only_configured(id, f)
+            && !is_possible(f)
+            && code.iter().any(|c| {
+                inherited(c)
+                    && is_possible(c)
+                    && c.confidence() == f.confidence()
+                    && methods_of([*c]) == method
+            });
+        !second || (by_method && method.is_disjoint(&sure))
+    });
+}
+
+/// What the report on routine `id` says of its HTTP calls `matched`.
+struct MethodNote {
+    /// None of the calls that decide is certain.
+    possible: bool,
+    text: String,
+}
+
+/// ENG-809: a certain call that only a configured workflow reaches doesn't make those that code
+/// reaches certain, so the text names both. Without a call by code the workflow's decide. `None`:
+/// code surely sends, or only a workflow reaches something else that the rule forbids too.
+fn method_note(model: &PolicyModel, id: &str, matched: &[FactRef<'_>]) -> Option<MethodNote> {
+    let (configured, code): (Vec<FactRef<'_>>, Vec<FactRef<'_>>) =
+        (matched.iter().copied()).partition(|f| model.only_configured(id, f));
+    let judged = if code.is_empty() { &configured } else { &code };
+    let possible = judged.iter().all(is_possible);
+    let sends = workflow_calls(model, id, matched).sends;
+    let methods = listed(&sends);
+    let text = match (possible, code.is_empty()) {
+        (false, false) => return None,
+        (false, true) if sends.is_empty() => return None,
+        (false, true) => format!("{SENDS}{methods} {IF_SET_UP}: reached {ONLY_CONFIGURED}"),
+        (true, true) => format!(
+            "{}; reached {ONLY_CONFIGURED}, {IF_SET_UP}",
+            may_send(judged)
+        ),
+        (true, false) if sends.is_empty() => may_send(judged),
+        (true, false) => format!(
+            "{}; a configured workflow ({DISPATCHER}) {SENDS}{methods}, but {IF_SET_UP}",
+            may_send(judged)
+        ),
+    };
+    Some(MethodNote { possible, text })
+}
+
 fn emit_match_finding(
     rule: &Rule,
     routine: &ModelRoutine,
     model: &PolicyModel,
     matched: &[FactRef<'_>],
+    note: Option<MethodNote>,
 ) -> Finding {
     let root_cause_key = format!("policy-{}/match/{}", rule.id, routine.id);
     let primary_location = build_primary_location(routine);
+    let by_method = asks_the_method(rule);
 
     let first_note = rule
         .message
@@ -989,14 +1150,22 @@ fn emit_match_finding(
             loop_id: None,
             source_anchor: primary_location.clone(),
             note: format!(
-                "matched on capability.op={}, resourceKind={}{}{}",
+                "matched on capability.op={}, resourceKind={}{}{}{}",
                 fact.op(),
                 fact.resource_kind(),
                 suffix,
-                if model.only_configured(&routine.id, fact) {
-                    format!(", reached {ONLY_CONFIGURED}")
+                if by_method && is_possible(fact) {
+                    format!(", {}", may_send(&[*fact]))
                 } else {
                     String::new()
+                },
+                if !model.only_configured(&routine.id, fact) {
+                    String::new()
+                } else if by_method && fact.resource_kind() == "http" && !is_possible(fact) {
+                    let methods = listed(&methods_of([*fact]));
+                    format!(", {SENDS}{methods} {IF_SET_UP}, reached {ONLY_CONFIGURED}")
+                } else {
+                    format!(", reached {ONLY_CONFIGURED}")
                 }
             ),
         });
@@ -1014,11 +1183,13 @@ fn emit_match_finding(
                 routine.id
             )
         });
-    // ENG-762: no code path breaks the rule. One matched code fact, and the text is as before.
-    if matched
+    if let Some(note) = &note {
+        root_cause.push_str(&format!(" [{}]", note.text));
+    } else if matched
         .iter()
         .all(|f| model.only_configured(&routine.id, f))
     {
+        // ENG-762: no code path breaks the rule. One matched code fact, and the text is as before.
         root_cause.push_str(&format!(" [reached {ONLY_CONFIGURED}]"));
     }
 
@@ -1030,9 +1201,17 @@ fn emit_match_finding(
         root_cause,
         severity: rule.severity.clone(),
         confidence: FindingConfidence {
-            level: "likely".to_string(),
+            level: match &note {
+                Some(MethodNote { possible: true, .. }) => "possible",
+                _ => "likely",
+            }
+            .to_string(),
             capped_by: None,
-            evidence: Vec::new(),
+            evidence: (note.into_iter())
+                .map(|n| ConfidenceEvidence {
+                    note: Some(n.text.into()),
+                })
+                .collect(),
         },
         primary_location,
         evidence_path: evidence,
