@@ -445,6 +445,13 @@ line says so where it was not asked, or where it answered right.
   subscriber's codeunit has `EventSubscriberInstance = Manual` and nobody bound it (ENG-1262).
 - **What to do:** nothing. A script that reads the answers can get `unknown` where it got `yes`.
 
+### Changed (ENG-1262: less work for the callers questions about open writes)
+
+- `alsem prove <routine> callers-have-pending-writes` and the callers part of `alsem explain` no longer search a
+  routine's calls again for each call before the place asked about, or every call of the program for each trigger that
+  an XMLport import runs. They work out only once per caller where it may run unknown code. No answer and no reason
+  changes.
+
 ### Changed (ENG-1235: less work for each further callers question on a running server)
 
 - A running server (such as `alsem mcp`) keeps what it has worked out about which code surely writes a table, and uses

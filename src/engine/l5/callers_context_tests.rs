@@ -1061,6 +1061,48 @@ fn a_table_events_subscriber_that_writes_through_the_workflow_dispatcher() {
     }
 }
 
+/// ENG-762: a codeunit run before the call writes only through the workflow dispatcher. An
+/// unchecked run leaves that write open; a checked one commits it or rolls it back.
+#[test]
+fn a_checked_run_leaves_no_write_of_the_workflow_dispatcher_open() {
+    let runs = "codeunit 50125 \"Pw Runs\"\n{\n    Access = Internal;\n    trigger OnRun()\n    var\n        \
+                Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \
+                \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        \
+                Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n}\n";
+    for (run, open) in [
+        ("Codeunit.Run(Codeunit::\"Pw Runs\");", true),
+        ("if Codeunit.Run(Codeunit::\"Pw Runs\") then;", false),
+    ] {
+        let c = caller(
+            50110,
+            "C1",
+            "",
+            &format!("        {run}\n        Target.R();"),
+        );
+        let w = ws(&[
+            ("Rec.al", TABLE),
+            ("Target.al", TARGET),
+            ("Runs.al", runs),
+            ("H.al", WORKFLOW),
+            ("C.al", &c),
+        ]);
+        as_base_app(w.path());
+        let v = prove_json(
+            w.path(),
+            "Pw Target::R",
+            "callers-have-pending-writes",
+            true,
+        );
+        let by_arm = blocked(&v).iter().any(|k| k == "configured-dispatch");
+        assert_eq!(by_arm, open, "{run}: {v:#}");
+        assert_eq!(
+            answer(&v),
+            if open { "unknown" } else { "no" },
+            "{run}: {v:#}"
+        );
+    }
+}
+
 /// ENG-942: C's operation reaches R through its own trigger, and a subscriber of the same
 /// operation writes `Pw Rec`. BC runs the "before" event first, then the trigger (measured on BC
 /// 28.4 on Linux, 2026-12-22), so that write is pending in R; the "after" event's is not, but for
@@ -5853,7 +5895,8 @@ fn a_write_at_a_call_or_with_no_table_to_name_is_pending() {
              }\nxmlport 50134 \"Pw Mix\" { schema { textelement(Root) { tableelement(L; \"Pw Log\") \
              { fieldelement(K; L.Key) { } } tableelement(T; \"Pw Trig\") { UseTemporary = true; \
              fieldelement(K2; T.Key) { } } } } }\ntable 50127 \"Pw Log\" { fields { field(1; Key; \
-             Code[20]) { } } }\n"
+             Code[20]) { } } }\ncodeunit 50135 \"Pw Keeps\" { trigger OnRun() begin \
+             IsolatedStorage.Set('k', 'v'); end; }\n"
                 .to_string(),
         ),
     ];
@@ -5916,6 +5959,28 @@ fn a_write_at_a_call_or_with_no_table_to_name_is_pending() {
         // A called routine that may have committed its own write.
         (go, "", "Kept(); T.R();", "yes"),
         (go, "", "Saved(); T.R();", "unknown"),
+        // One that runs only after the call wrote nothing before it.
+        (go, "", "T.R(); Kept();", "no"),
+        // A checked run commits what it wrote or rolls it back.
+        (
+            go,
+            "",
+            "Codeunit.Run(Codeunit::\"Pw Keeps\"); T.R();",
+            "yes",
+        ),
+        (
+            go,
+            "",
+            "if Codeunit.Run(Codeunit::\"Pw Keeps\") then; T.R();",
+            "no",
+        ),
+        // A checked run of a codeunit not known counts as code that may have ended the write. Exact
+        // would be `no`: BC stops with an error at a checked run while a write is open.
+        (go, "", "Kept(); if Codeunit.Run(N) then; T.R();", "unknown"),
+        // Unknown code is kept per caller, its place is not: it stands after both calls, or
+        // between them.
+        (go, "", "T.R(); T.R(); Codeunit.Run(N);", "no"),
+        (go, "", "T.R(); Codeunit.Run(N); T.R();", "unknown"),
         // The surely physical write counts, whichever of the two comes first, two calls down.
         (go, "", "Both(N, B); T.R();", "yes"),
         (go, "", "Doubt(N, B); T.R();", "unknown"),
@@ -5934,6 +5999,62 @@ fn a_write_at_a_call_or_with_no_table_to_name_is_pending() {
     ] {
         let a = ask(event, sub, body);
         assert_eq!(answer(&a), want, "{event} | {sub} | {body}: {a:#}");
+    }
+}
+
+/// ENG-1262: an import of a temporary and a stored table: only the call edge says which one's insert
+/// runs R. The two `#if` copies of `P` are two rows with one id, and the edge of either must be found
+/// whichever comes first; the other copy's import has a trigger too, so its edge can come last.
+#[test]
+fn an_imports_own_trigger_is_found_in_either_of_two_rows_with_one_id() {
+    let port = |id: u32, name: &str, tables: &str| {
+        format!("xmlport {id} \"{name}\" {{ schema {{ textelement(Root) {{ {tables} }} }} }}\n")
+    };
+    let trig = "tableelement(T; \"Pw Trig\") { fieldelement(K; T.Key) { } }";
+    let log = "tableelement(L; \"Pw Log\") { fieldelement(K2; L.Key) { } }";
+    let temporary = |element: &str| element.replacen("{ ", "{ UseTemporary = true; ", 1);
+    let ports = format!(
+        "table 50126 \"Pw Trig\" {{ fields {{ field(1; Key; Code[20]) {{ }} }} trigger OnInsert() \
+         var T: Codeunit \"Pw Target\"; begin T.R(); end; }}\n\
+         table 50127 \"Pw Log\" {{ fields {{ field(1; Key; Code[20]) {{ }} }} trigger OnInsert() \
+         begin end; }}\n{}{}{}",
+        port(50136, "Pw Two", &format!("{} {trig}", temporary(log))),
+        port(50137, "Pw Other", log),
+        port(50138, "Pw Swapped", &format!("{log} {}", temporary(trig))),
+    );
+    let ports = ports.as_str();
+    let import = "Xmlport.Import(Xmlport::\"Pw Two\", InS);";
+    let other = "Xmlport.Import(Xmlport::\"Pw Other\", InS);";
+    let p = |body: &str| {
+        format!(
+            "    local procedure P()\n    var\n        InS: InStream;\n    begin\n        {body}\n    end;\n"
+        )
+    };
+    // R hangs on the temporary table's trigger here; the stored one's is not the way to R. A stored row
+    // may be in by then, but the order of an import's inserts is not measured.
+    let swapped = cu(
+        50110,
+        "C1",
+        &p("Xmlport.Import(Xmlport::\"Pw Swapped\", InS);"),
+    );
+    let a = pending(&[("Ports.al", ports), ("C.al", &swapped)]);
+    assert_eq!(answer(&a), "unknown", "swapped: {a:#}");
+    for (first, second) in [(import, other), (other, import)] {
+        let source = cu(
+            50110,
+            "C1",
+            &format!("#if X\n{}#else\n{}#endif\n", p(first), p(second)),
+        );
+        let model =
+            crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+                &[("src/C.al".to_string(), source.clone())],
+                "eng1262",
+            );
+        let rows = model.workspace.routines.iter().filter(|r| r.name == "P");
+        let ids: Vec<&str> = rows.map(|r| r.id.as_str()).collect();
+        assert!(ids.len() == 2 && ids[0] == ids[1], "precondition: {ids:?}");
+        let a = pending(&[("Ports.al", ports), ("C.al", &source)]);
+        assert_eq!(answer(&a), "yes", "{first} | {second}: {a:#}");
     }
 }
 
