@@ -472,10 +472,26 @@ fn namespace_with_the_file(root: RawNode, source: &str) -> Option<String> {
     Some(namespace_name(name, source))
 }
 
+/// The segments of a dotted name; a comment or a directive line between two of them is none.
+fn name_segments(n: RawNode) -> Vec<RawNode> {
+    let mut segments = structural_children(n);
+    segments.retain(|s| {
+        !matches!(
+            s.kind(),
+            RawKind::Pragma
+                | RawKind::PreprocRegion
+                | RawKind::PreprocEndregion
+                | RawKind::PreprocDefine
+                | RawKind::PreprocUndef
+        )
+    });
+    segments
+}
+
 /// A `namespace` or `using` name by its segments, so a comment or a line break inside it is no part
 /// of it (`A. /* old */ B` is `A.B`).
 fn namespace_name(n: RawNode, source: &str) -> String {
-    let segments = structural_children(n);
+    let segments = name_segments(n);
     if segments.is_empty() {
         return ident_text(n, source);
     }
@@ -1068,7 +1084,7 @@ fn lower_object(
         .partition(|n| n.kind() == RawKind::QualifiedName);
     let extends_namespace_in_some_builds = !qualified.is_empty() && !bare.is_empty();
     let extends_namespace = qualified.first().and_then(|&n| {
-        let segs = structural_children(n);
+        let segs = name_segments(n);
         let (_, ns) = segs.split_last()?;
         (!ns.is_empty()).then(|| {
             ns.iter()
@@ -1629,7 +1645,7 @@ type QualifiedRef = (Option<String>, String);
 fn qualified_reference(n: RawNode, source: &str) -> QualifiedRef {
     let qualifier = (n.kind() == RawKind::QualifiedName)
         .then(|| {
-            let segs = structural_children(n);
+            let segs = name_segments(n);
             let head: Vec<String> = segs[..segs.len().saturating_sub(1)]
                 .iter()
                 .map(|s| ident_text(*s, source))
@@ -1752,10 +1768,12 @@ fn collect_page_controls(
         let hidden = control_hidden(node, source);
         for ((kind, name), src) in kinds.zip(names).zip(sources) {
             if let Some(kind) = kind {
+                let (target_namespace, target) = qualified_reference(src, source);
                 out.push(crate::ir::PageControl {
                     name: ident_text(name, source),
                     kind: kind.to_string(),
-                    target: reference_name(src, source),
+                    target,
+                    target_namespace,
                     hidden,
                 });
             }
@@ -1771,12 +1789,14 @@ fn collect_page_controls(
         && let (Some(name), Some(src)) =
             (node.field(FieldName::Name), node.field(FieldName::Source))
     {
+        // A qualified source (`part(Sub; KA.P)`, grammar 3752d75d, #49) gives its namespace and
+        // its last segment; a number (`part(Sub; 50162)`, #51) stays its text.
+        let (target_namespace, target) = qualified_reference(src, source);
         out.push(crate::ir::PageControl {
             name: ident_text(name, source),
             kind: kind.to_string(),
-            // A qualified source (`part(Sub; KA.P)`, grammar 3752d75d, #49) names the
-            // page by its last segment; a number (`part(Sub; 50162)`, #51) stays its text.
-            target: reference_name(src, source),
+            target,
+            target_namespace,
             hidden: control_hidden(node, source),
         });
     }
@@ -1794,6 +1814,7 @@ fn collect_page_controls(
                 name: ident_text(t, source),
                 kind: "visibleoverride".to_string(),
                 target: String::new(),
+                target_namespace: None,
                 hidden: false,
             });
         }
@@ -6385,7 +6406,8 @@ fn lower_expr(
                 .collect(),
         ),
         RawKind::DatabaseReference => {
-            ExprKind::DatabaseReference(database_reference_text(node, source))
+            let (text, namespace) = database_reference_text(node, source);
+            ExprKind::DatabaseReference(text, namespace.map(|n| Box::new(crate::ir::Namespace(n))))
         }
         RawKind::Boolean => ExprKind::Literal(Literal::Bool(
             node.text(source).eq_ignore_ascii_case("true"),
@@ -6606,8 +6628,8 @@ fn contains_kind(node: RawNode, k: RawKind) -> bool {
 
 /// Strip one layer of surrounding double quotes from a (quoted) identifier.
 /// The name an object reference (`extends` / `implements` target) gives: the node's
-/// [`ident_text`], or for a dotted `qualified_name` its last segment, since objects
-/// carry no namespace (see `ResolveIndex::resolve_object_ref`'s doc).
+/// [`ident_text`], or for a dotted `qualified_name` its last segment ([`qualified_reference`]
+/// keeps the others).
 fn reference_name(n: RawNode, source: &str) -> String {
     let segment = (n.kind() == RawKind::QualifiedName)
         .then(|| structural_children(n).into_iter().next_back())
@@ -6625,28 +6647,29 @@ fn ident_text(n: RawNode, source: &str) -> String {
     }
 }
 
-/// The text of a `database_reference` (`Database::"T"`, `Codeunit::50100`). A
+/// The text of a `database_reference` (`Database::"T"`, `Codeunit::50100`) and its namespace. A
 /// namespace-qualified name (`Database::KA.T`, `Database::"A"."B"."T"`; grammar 3752d75d,
-/// tree-sitter-al #48/#50) keeps only its last segment, as written: objects carry no
-/// namespace (see [`reference_name`]), and every reader splits the text at `::` and
-/// unquotes the rest as one name.
-fn database_reference_text(node: RawNode, source: &str) -> String {
+/// tree-sitter-al #48/#50) keeps only its last segment in the text, as written, because every
+/// reader splits the text at `::` and unquotes the rest as one name; the segments before it are
+/// the namespace.
+fn database_reference_text(node: RawNode, source: &str) -> (String, Option<String>) {
     let text = node.text(source);
     let Some(name) = node
         .field(FieldName::TableName)
         .filter(|n| n.kind() == RawKind::QualifiedName)
     else {
-        return text.to_string();
+        return (text.to_string(), None);
     };
     let Some(last) = structural_children(name).into_iter().next_back() else {
-        return text.to_string();
+        return (text.to_string(), None);
     };
     let start = node.byte_range().start;
-    format!(
+    let text = format!(
         "{}{}",
         &source[start..name.byte_range().start],
         last.text(source)
-    )
+    );
+    (text, qualified_reference(name, source).0)
 }
 
 /// A routine name node — either a plain `(quoted_)identifier` or a scoped
@@ -10855,7 +10878,7 @@ codeunit 50123 S
             let args = &r.attributes_parsed[0].args;
             assert_eq!(args.len(), 6, "{name}: one arm's args, positions kept");
             match &af.ir.expr(args[1]).kind {
-                ExprKind::DatabaseReference(s) => s.clone(),
+                ExprKind::DatabaseReference(s, None) => s.clone(),
                 _ => panic!("{name}: args[1] is not a database reference"),
             }
         };

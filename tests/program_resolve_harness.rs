@@ -8364,6 +8364,13 @@ fn resolve_module_pick_first_base_function_callers_are_a_known_allowlist() {
             "resolver.rs",
             "None => graph.resolve_object(from_object.id.app, *kind, name_lc),",
         ),
+        // `surely_in_namespace` (ENG-1302): whether the one object of the name is surely in the
+        // written namespace and the one meant. No object, or several, is "no": the caller then says
+        // not known.
+        (
+            "resolver.rs",
+            "graph.resolve_object(from, kind, name).is_some_and(|o| {",
+        ),
         // `resolve_subscription_publisher` (engine-switch S4.3b): the one
         // `[EventSubscriber]` publisher lookup (subscriber wiring, platform
         // publisher injection, IncludeSender preflight), by name or by number.

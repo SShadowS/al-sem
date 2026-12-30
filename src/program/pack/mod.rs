@@ -125,7 +125,8 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// 45: `RoutineNode::returns_vary` (ENG-1243, `#if` copies that return different types).
 /// 46: `ObjectNode::namespaces` in place of `extends_namespace` (ENG-1201: what says whether an object
 /// is surely the base of an extension; ENG-1285: also the namespace inside the `#if` that holds a file).
-pub const PACK_SCHEMA: u32 = 46;
+/// 47: `ObjectRef::Name` has the namespace a page part's source is written with (ENG-1302).
+pub const PACK_SCHEMA: u32 = 47;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedFile {
@@ -611,13 +612,13 @@ mod tests {
         let bytes = encode(&pack).expect("encode");
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            // Schema 46 (ENG-1201; 45, ENG-1243: `87643808…`; 44, ENG-1237: `9ec2c4ca…`; 42, ENG-1211: `d8e7a0e0…`; 41, ENG-1187: `26158fc2…`; 40, ENG-1186: `255b9618…`; 39, ENG-1178: `23bd9af5…`; 38, ENG-1177: `ba5d3dde…`; 37, ENG-1034: `05618eff…`;
+            // Schema 47 (ENG-1302; 46, ENG-1201: `ca8b5742…`; 45, ENG-1243: `87643808…`; 44, ENG-1237: `9ec2c4ca…`; 42, ENG-1211: `d8e7a0e0…`; 41, ENG-1187: `26158fc2…`; 40, ENG-1186: `255b9618…`; 39, ENG-1178: `23bd9af5…`; 38, ENG-1177: `ba5d3dde…`; 37, ENG-1034: `05618eff…`;
             // 36, ENG-1126: `cf9878e8…`; 35, ENG-631: `6515e6ab…`; 34, ENG-828: `7ee4a7d0…`; 33, ENG-652: `4a775d68…`; 32, ENG-618:
             // `d293b00d…`; 31, ENG-625: `96d31180…`; 30, GRM-06: `fb7263c4…`; 29, ENG-592: `0dd09023…`; 28, ENG-595:
             // `d1972cde…`; 27, ENG-593: `2147d6ee…`; 26, ENG-163: `58fdbe1a…`; 25, ENG-167:
             // `5b5f4a8f…`; 24, ENG-152: `207dea50…`; 23, ENG-142: `d2491f2d…`; 22, GRM-05:
             // `0c347209…`).
-            "ca8b574210f3ffdf0c9cfccb8c538ff21db146bc2f04faac8445d956b8d93f58",
+            "0b073942ca6a4fd47d0fbfc5c851be3ff8baf1f8f12efef5d2ec8ad39a2fd2ef",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
@@ -632,7 +633,7 @@ mod tests {
     /// Stated precondition: set by assignment, whatever the fixture holds.
     #[test]
     fn pack_round_trips_method_ids() {
-        assert_eq!(PACK_SCHEMA, 46);
+        assert_eq!(PACK_SCHEMA, 47);
         let mut pack = sample_pack();
         pack.files[0].routines[0].abi_method_id = Some(-42);
         pack.files[0].routines[0].returns_vary = true;
@@ -724,6 +725,7 @@ mod tests {
             crate::program::node_extract::ObjectRef::Name {
                 raw: "Demo Impl".to_string(),
                 normalized_lc: "demo impl".to_string(),
+                namespace: None,
             },
         )];
         pack.self_hash = compute_self_hash(&pack);

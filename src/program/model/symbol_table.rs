@@ -159,6 +159,20 @@ impl<'a> SymbolTable<'a> {
         self.one_live_table(found, None)
     }
 
+    /// ENG-1302: `found`, the table a reference's last name gives in code of app `from`, if it surely
+    /// is the one in the namespace written before that name (`None`: none). Unscoped, no namespace is
+    /// known.
+    pub fn in_written_namespace<'t>(
+        &self,
+        from: &str,
+        found: Option<&'t ModelTable>,
+        written: Option<&str>,
+    ) -> Option<&'t ModelTable> {
+        found.filter(|t| {
+            written.is_none_or(|w| (self.scope).is_some_and(|s| s.surely_in_namespace(from, t, w)))
+        })
+    }
+
     /// ENG-218: whether app `from` sees any table named `name`, so a
     /// [`Self::table_by_name_from`] that declined can say why (it saw two)
     /// apart from one that found none.
@@ -401,7 +415,16 @@ pub struct TableScope {
     /// their extensions declare. From the program's graph: a cross-app model lacks the routines that
     /// nothing in the workspace reaches.
     rival_procedures: HashMap<String, std::collections::HashSet<String>>,
+    /// ENG-1302: a table's model table id → the folded namespaces of the objects with that id
+    /// ([`NAMESPACE_NOT_KNOWN`] where one isn't known).
+    namespaces: HashMap<String, std::collections::HashSet<String>>,
+    /// ENG-1302: an app's guid, where an app of its closure isn't loaded → the tables (model table
+    /// ids) and pages (model ids) that a namespace and name in its code surely mean (`reads::surely_names`).
+    surely_named: HashMap<String, std::collections::HashSet<String>>,
 }
+
+/// Stands for a namespace that isn't known; no AL namespace is written so.
+const NAMESPACE_NOT_KNOWN: &str = "?";
 
 impl TableScope {
     /// The scope of the program `graph` describes.
@@ -410,15 +433,17 @@ impl TableScope {
         use crate::program::node::AppRef;
         let mut visible: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
         let mut direct: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        let mut surely_named: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
         let mut i = 0u32;
         while let Some(app) = graph.apps.try_resolve(AppRef(i)) {
             // `closure` holds the app itself. Two units of one guid (only an
             // empty guid repeats) see the union of their closures.
-            let seen = graph
-                .topology
-                .closure(AppRef(i))
-                .into_iter()
-                .filter_map(|a| graph.apps.try_resolve(a).map(|x| x.guid.clone()));
+            let closure = graph.topology.closure(AppRef(i));
+            let guid = |a: &AppRef| graph.apps.try_resolve(*a).map(|x| x.guid.clone());
+            if !graph.topology.closure_complete(AppRef(i)) {
+                surely_named.entry(app.guid.clone()).or_default();
+            }
+            let seen = closure.iter().filter_map(guid);
             visible.entry(app.guid.clone()).or_default().extend(seen);
             // Its declared dependencies, and through a dependency that
             // propagates, that one's own (recursively while they propagate).
@@ -518,6 +543,28 @@ impl TableScope {
                 }
             }
         }
+        let mut namespaces: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        for o in graph.objects.iter() {
+            let app = &graph.apps.resolve(o.id.app).guid;
+            let mut sure = (surely_named.get_mut(app))
+                .filter(|_| crate::program::resolve::reads::surely_names(o.id.app, o, graph));
+            if o.id.kind == al_syntax::ir::ObjectKind::Page
+                && let Some(sure) = &mut sure
+            {
+                sure.insert(crate::program::model::model_object_id(graph, &o.id));
+            }
+            if o.id.kind == al_syntax::ir::ObjectKind::Table
+                && let Some(n) = o.declared_id
+            {
+                let id = format!("{app}/table/{n}");
+                if let Some(sure) = &mut sure {
+                    sure.insert(id.clone());
+                }
+                let own = (o.own_namespace())
+                    .map_or_else(|| NAMESPACE_NOT_KNOWN.to_string(), |n| n.fold_identifier());
+                namespaces.entry(id).or_default().insert(own);
+            }
+        }
         TableScope {
             visible,
             gone,
@@ -526,7 +573,22 @@ impl TableScope {
             friends,
             rivals,
             rival_procedures,
+            namespaces,
+            surely_named,
         }
+    }
+
+    /// ENG-1302: `reads::surely_names` for a table or page by its model id.
+    pub(crate) fn surely_names(&self, from: &str, id: &str) -> bool {
+        (self.surely_named.get(from)).is_none_or(|sure| sure.contains(id))
+    }
+
+    /// ENG-1302: whether `table`, found for a name in code of app `from`, surely is the one in the
+    /// namespace `written`, the model's twin of `resolver::surely_in_namespace`.
+    fn surely_in_namespace(&self, from: &str, table: &ModelTable, written: &str) -> bool {
+        self.surely_names(from, &table.id)
+            && (self.namespaces.get(&table.id))
+                .is_some_and(|own| own.len() == 1 && own.contains(&written.fold_identifier()))
     }
 
     /// ENG-1201: the ids of the objects that the extension `ext` (its model id) may extend, where its
@@ -593,7 +655,7 @@ impl TableScope {
     /// gone ids), for a comparison of two models (the session tests).
     #[must_use]
     #[allow(clippy::type_complexity)]
-    pub fn sorted(&self) -> [Vec<(&str, Vec<&str>)>; 7] {
+    pub fn sorted(&self) -> [Vec<(&str, Vec<&str>)>; 9] {
         fn order(m: &HashMap<String, std::collections::HashSet<String>>) -> Vec<(&str, Vec<&str>)> {
             let mut v: Vec<(&str, Vec<&str>)> = m
                 .iter()
@@ -623,6 +685,8 @@ impl TableScope {
             order(&self.friends),
             order(&self.rivals),
             order(&self.rival_procedures),
+            order(&self.namespaces),
+            order(&self.surely_named),
         ]
     }
 
@@ -648,6 +712,8 @@ impl TableScope {
             friends: HashMap::new(),
             rivals: HashMap::new(),
             rival_procedures: HashMap::new(),
+            namespaces: HashMap::new(),
+            surely_named: HashMap::new(),
         }
     }
 }
@@ -744,6 +810,23 @@ pub(crate) mod tests {
             Some("base/table/308"),
             "lone sees only the Moved stub: with no live one, it binds"
         );
+    }
+
+    /// A table id with two namespaces is surely in neither. Two source folders whose `app.json` has no
+    /// id share the empty one, and so the ids of their tables.
+    #[test]
+    fn a_table_id_with_two_namespaces_is_surely_in_neither() {
+        let table = tab("", 50, "Crate", false);
+        let mut scope = TableScope::stated(&[("", &[""])], &[]);
+        for (namespaces, sure) in [(vec!["mill"], true), (vec!["mill", "harbour"], false)] {
+            let namespaces = namespaces.into_iter().map(String::from).collect();
+            scope.namespaces = HashMap::from([(table.id.clone(), namespaces)]);
+            let tables = [table.clone()];
+            let st = SymbolTable::build_scoped(&[], &tables, &scope);
+            let named = st.table_by_name_from("", "Crate");
+            let found = st.in_written_namespace("", named, Some("Mill"));
+            assert_eq!(found.is_some(), sure);
+        }
     }
 
     /// ENG-194 (Fable r1 B1): a real table beats a tableextension stub of its

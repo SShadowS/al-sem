@@ -596,7 +596,11 @@ pub fn classify_type_text(ty: &str) -> ParsedType {
             } else {
                 let raw = unquote_identifier(stripped);
                 let normalized_lc = raw.fold_identifier();
-                ObjectRef::Name { raw, normalized_lc }
+                ObjectRef::Name {
+                    raw,
+                    normalized_lc,
+                    namespace: None,
+                }
             };
             ParsedType::Record { table_ref }
         }
@@ -1847,6 +1851,7 @@ fn infer_receiver_type_after_values(
         let object_ref = ObjectRef::Name {
             raw: name_raw,
             normalized_lc: name_lc.clone(),
+            namespace: None,
         };
         if let ObjectRefResolution::Unique(_) =
             index.resolve_object_ref(graph, from_object.id.clone(), ObjectKind::Enum, &object_ref)
@@ -2006,6 +2011,7 @@ pub(crate) fn one_base(
     let base_ref = ObjectRef::Name {
         raw: extends.into(),
         normalized_lc: extends.fold_identifier(),
+        namespace: None,
     };
     match index.resolve_object_ref(graph, o.id.clone(), kind, &base_ref) {
         ObjectRefResolution::Unique(id) => Some(id),
@@ -2035,6 +2041,7 @@ pub(crate) fn possible_bases<'g>(
             let name = ObjectRef::Name {
                 raw: base.to_string(),
                 normalized_lc: base.fold_identifier(),
+                namespace: None,
             };
             index.object_ref_candidates(graph, o.id.clone(), kind, &name)
         })
@@ -2323,6 +2330,7 @@ fn infer_receiver_type_for_expr(
                         let object_ref = ObjectRef::Name {
                             raw: n.clone(),
                             normalized_lc: n.fold_identifier(),
+                            namespace: None,
                         };
                         match index.resolve_object_ref(
                             graph,
@@ -3136,6 +3144,7 @@ fn enum_type_static_by_name(
     let object_ref = ObjectRef::Name {
         raw: name_raw,
         normalized_lc: name_lc.clone(),
+        namespace: None,
     };
     match index.resolve_object_ref(graph, from_object.id.clone(), ObjectKind::Enum, &object_ref) {
         ObjectRefResolution::Unique(_) => ReceiverType::EnumTypeStatic { name_lc },
@@ -3575,6 +3584,8 @@ pub(crate) fn resolve_report_implicit_rec_table(
         let table_ref = ObjectRef::Name {
             raw: table_name.into(),
             normalized_lc: table_name.fold_identifier(),
+            // The parser drops a dataitem's namespace.
+            namespace: None,
         };
         return resolve_source_table_ref(from_object.id.clone(), &table_ref, graph, index);
     }
@@ -4040,6 +4051,7 @@ pub(crate) fn parsed_type_to_receiver(
             let target = ObjectRef::Name {
                 raw: name.clone(),
                 normalized_lc: name,
+                namespace: None,
             };
             resolve_control_addin_receiver(&target, from_object, graph, index)
         }
@@ -4251,7 +4263,11 @@ pub(crate) fn parse_object_kind_type(kind: ObjectKind, name_rest: &str) -> Parse
     } else {
         let raw = unquote_identifier(trimmed);
         let normalized_lc = raw.fold_identifier();
-        ObjectRef::Name { raw, normalized_lc }
+        ObjectRef::Name {
+            raw,
+            normalized_lc,
+            namespace: None,
+        }
     };
     ParsedType::Object { kind, object_ref }
 }
@@ -4779,7 +4795,8 @@ mod tests {
             ParsedType::Record {
                 table_ref: ObjectRef::Name {
                     raw: "Customer".into(),
-                    normalized_lc: "customer".into()
+                    normalized_lc: "customer".into(),
+                    namespace: None,
                 }
             }
         );
@@ -4792,7 +4809,8 @@ mod tests {
             ParsedType::Record {
                 table_ref: ObjectRef::Name {
                     raw: "Customer".into(),
-                    normalized_lc: "customer".into()
+                    normalized_lc: "customer".into(),
+                    namespace: None,
                 }
             }
         );
@@ -4805,7 +4823,8 @@ mod tests {
             ParsedType::Record {
                 table_ref: ObjectRef::Name {
                     raw: "Customer".into(),
-                    normalized_lc: "customer".into()
+                    normalized_lc: "customer".into(),
+                    namespace: None,
                 }
             }
         );
@@ -4818,7 +4837,8 @@ mod tests {
             ParsedType::Record {
                 table_ref: ObjectRef::Name {
                     raw: "Customer".into(),
-                    normalized_lc: "customer".into()
+                    normalized_lc: "customer".into(),
+                    namespace: None,
                 }
             }
         );
@@ -4843,7 +4863,8 @@ mod tests {
             ParsedType::Record {
                 table_ref: ObjectRef::Name {
                     raw: "ẞTemporary".into(),
-                    normalized_lc: "ẞtemporary".into()
+                    normalized_lc: "ẞtemporary".into(),
+                    namespace: None,
                 }
             }
         );
@@ -4864,7 +4885,8 @@ mod tests {
             ParsedType::Record {
                 table_ref: ObjectRef::Name {
                     raw: "İ".into(),
-                    normalized_lc: "İ".into()
+                    normalized_lc: "İ".into(),
+                    namespace: None,
                 }
             }
         );
@@ -4894,7 +4916,8 @@ mod tests {
             ParsedType::Record {
                 table_ref: ObjectRef::Name {
                     raw: "18".into(),
-                    normalized_lc: "18".into()
+                    normalized_lc: "18".into(),
+                    namespace: None,
                 }
             }
         );
@@ -4930,7 +4953,8 @@ mod tests {
                 kind: ObjectKind::Codeunit,
                 object_ref: ObjectRef::Name {
                     raw: "Sales-Post".into(),
-                    normalized_lc: "sales-post".into()
+                    normalized_lc: "sales-post".into(),
+                    namespace: None,
                 }
             }
         );
@@ -4949,7 +4973,8 @@ mod tests {
                 kind: ObjectKind::Codeunit,
                 object_ref: ObjectRef::Name {
                     raw: "80".into(),
-                    normalized_lc: "80".into()
+                    normalized_lc: "80".into(),
+                    namespace: None,
                 }
             }
         );
@@ -4970,7 +4995,8 @@ mod tests {
                 kind: ObjectKind::Page,
                 object_ref: ObjectRef::Name {
                     raw: "80".into(),
-                    normalized_lc: "80".into()
+                    normalized_lc: "80".into(),
+                    namespace: None,
                 }
             }
         );
@@ -4991,7 +5017,8 @@ mod tests {
                 kind: ObjectKind::Report,
                 object_ref: ObjectRef::Name {
                     raw: "80".into(),
-                    normalized_lc: "80".into()
+                    normalized_lc: "80".into(),
+                    namespace: None,
                 }
             }
         );
@@ -5012,7 +5039,8 @@ mod tests {
                 kind: ObjectKind::Query,
                 object_ref: ObjectRef::Name {
                     raw: "80".into(),
-                    normalized_lc: "80".into()
+                    normalized_lc: "80".into(),
+                    namespace: None,
                 }
             }
         );
@@ -5033,7 +5061,8 @@ mod tests {
                 kind: ObjectKind::XmlPort,
                 object_ref: ObjectRef::Name {
                     raw: "80".into(),
-                    normalized_lc: "80".into()
+                    normalized_lc: "80".into(),
+                    namespace: None,
                 }
             }
         );
@@ -5716,6 +5745,7 @@ mod tests {
                 object_ref: ObjectRef::Name {
                     raw: "Feature Telemetry".into(),
                     normalized_lc: "feature telemetry".into(),
+                    namespace: None,
                 },
             }
         );
@@ -5725,6 +5755,7 @@ mod tests {
                 table_ref: ObjectRef::Name {
                     raw: "Sales Line".into(),
                     normalized_lc: "sales line".into(),
+                    namespace: None,
                 },
             }
         );
@@ -6206,6 +6237,7 @@ mod tests {
         customer_page.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
+            namespace: None,
         });
 
         let mut objects = vec![
@@ -6233,6 +6265,7 @@ mod tests {
         ObjectRef::Name {
             raw: "AmbTable".into(),
             normalized_lc: "ambtable".into(),
+            namespace: None,
         }
     }
 
@@ -6240,6 +6273,7 @@ mod tests {
         ObjectRef::Name {
             raw: "Orphan".into(),
             normalized_lc: "orphan".into(),
+            namespace: None,
         }
     }
 
@@ -6253,6 +6287,7 @@ mod tests {
         page.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
+            namespace: None,
         });
 
         let customer_id = graph
@@ -6470,6 +6505,7 @@ mod tests {
         report.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
+            namespace: None,
         });
 
         let result = infer_receiver_type("rec", &routine, &[], &report, &graph, &index, None, None);
@@ -6487,6 +6523,7 @@ mod tests {
             source_table: ObjectRef::Name {
                 raw: table_raw.to_string(),
                 normalized_lc: table_lc.to_string(),
+                namespace: None,
             },
         }
     }
@@ -6919,6 +6956,7 @@ mod tests {
         cu.table_no = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
+            namespace: None,
         });
 
         let customer_id = graph
@@ -7343,6 +7381,7 @@ mod tests {
         let subpage_target = ObjectRef::Name {
             raw: "SubPage".into(),
             normalized_lc: "subpage".into(),
+            namespace: None,
         };
         host.page_controls = vec![
             PageControlNode {
@@ -7364,6 +7403,7 @@ mod tests {
                 target: ObjectRef::Name {
                     raw: "Notes".into(),
                     normalized_lc: "notes".into(),
+                    namespace: None,
                 },
             },
             PageControlNode {
@@ -7373,6 +7413,7 @@ mod tests {
                 target: ObjectRef::Name {
                     raw: "MyAddIn".into(),
                     normalized_lc: "myaddin".into(),
+                    namespace: None,
                 },
             },
         ];
@@ -7456,6 +7497,7 @@ mod tests {
             target: ObjectRef::Name {
                 raw: String::new(),
                 normalized_lc: String::new(),
+                namespace: None,
             },
         }];
         let ext = ext.clone();
@@ -7823,6 +7865,7 @@ mod tests {
         let mk_target = |raw: &str| ObjectRef::Name {
             raw: raw.into(),
             normalized_lc: raw.to_ascii_lowercase(),
+            namespace: None,
         };
 
         let mut host = make_object_node(w, ObjectKind::Page, "AddinHost", Some(50320), None);
@@ -10146,6 +10189,7 @@ codeunit 50100 "C"
         page.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
+            namespace: None,
         });
 
         let result = infer_receiver_type(
@@ -10270,6 +10314,7 @@ codeunit 50100 "C"
         page.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
+            namespace: None,
         });
 
         for ws in [WithState::InsideWith, WithState::Unknown] {
@@ -10331,6 +10376,7 @@ codeunit 50100 "C"
         page.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
+            namespace: None,
         });
 
         let result = infer_receiver_type(
@@ -10384,6 +10430,7 @@ codeunit 50100 "C"
         page.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
+            namespace: None,
         });
         graph
             .routines

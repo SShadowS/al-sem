@@ -22,7 +22,7 @@ pub use decl::{
     SourceComment, TypeText, ValueForm, VarDecl, Via, al_string_literal_text, shared_type_text,
     split_option_members,
 };
-pub use expr::{BinaryOp, Expr, ExprKind, Literal, TypeOp, UnaryOp};
+pub use expr::{BinaryOp, Expr, ExprKind, Literal, Namespace, TypeOp, UnaryOp};
 pub use stmt::{Block, BlockItem, CaseBranch, PreprocGroup, Stmt, StmtKind};
 
 use std::ops::Range;

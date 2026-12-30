@@ -147,7 +147,7 @@ fn holder_of(
 /// routine's scope (`own`, `globals`: `RoutineVariables`' lists): the variable's own folded name,
 /// or `""` (no variable's name) for a global a local hides, whose name is the local's, or a text
 /// that names no variable but a plain name.
-fn op_variable_lc(
+pub(crate) fn op_variable_lc(
     own: &[crate::program::model::workspace::ModelVariable],
     globals: &[crate::program::model::workspace::ModelVariable],
     raw: &str,
@@ -550,8 +550,15 @@ pub fn resolve_routine_record_types(
             let mut ok = true;
             for b in bindings {
                 let t = match b {
-                    crate::program::recordref_table::Binding::Table { reference, .. } => {
-                        resolve_table_ref_to_id(symbols, &app, reference)
+                    crate::program::recordref_table::Binding::Table {
+                        reference,
+                        namespace,
+                        ..
+                    } => {
+                        let id = resolve_table_ref_to_id(symbols, &app, reference);
+                        let found = id.and_then(|id| symbols.table_by_id(&id));
+                        (symbols.in_written_namespace(&app, found, namespace.as_deref()))
+                            .map(|t| t.id.clone())
                     }
                     crate::program::recordref_table::Binding::GetTable(v) => routine
                         .record_variables

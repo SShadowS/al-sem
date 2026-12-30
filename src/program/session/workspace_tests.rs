@@ -1640,6 +1640,43 @@ fn a_second_object_of_a_bases_name_follows_the_package(mode: MemoryMode) {
     }
 }
 
+/// ENG-1302: our code names an object of an app that it reaches only through another. That is surely the
+/// one meant while every dependency is loaded, so the package of one that has nothing to do with it,
+/// removed and put back, changes what our unchanged file runs.
+fn a_run_by_namespace_follows_a_package_that_goes_and_comes(mode: MemoryMode) {
+    const FAR: (&str, &str) = ("5e550000-0000-4000-8000-0000000000b1", "Far App");
+    const NEAR: (&str, &str) = ("5e550000-0000-4000-8000-0000000000b2", "Near App");
+    const SIDE: (&str, &str) = ("5e550000-0000-4000-8000-0000000000b3", "Side App");
+    let run = "codeunit 50170 \"Runner\"\n{\n    procedure Go()\n    begin\n        Codeunit.Run(Codeunit::Mill.Crane);\n    end;\n}\n";
+    let ws = Ws::new(&[("Runner.Codeunit.al", run)]);
+    let needs = [NEAR, SIDE].map(|(guid, name)| {
+        format!(r#"{{"id":"{guid}","name":"{name}","publisher":"probe","version":"1.0.0.0"}}"#)
+    });
+    let app = format!(
+        r#"{{"id":"{WS_GUID}","name":"Session Ws","publisher":"probe","version":"1.0.0.0","dependencies":[{}]}}"#,
+        needs.join(",")
+    );
+    std::fs::write(ws.root.join("app.json"), app).unwrap();
+    let empty = |id: u32| format!("codeunit {id} \"Empty {id}\"\n{{\n}}\n");
+    let crane =
+        "namespace Mill;\ncodeunit 70030 Crane\n{\n    trigger OnRun()\n    begin\n    end;\n}\n";
+    write_app(&ws, FAR, "1.0.0.0", None, &[crane.to_string()]);
+    write_app(&ws, NEAR, "1.0.0.0", Some(FAR), &[empty(70031)]);
+    let mut s = WorkspaceSession::with_mode(mode);
+    for (what, side) in [("all", true), ("one gone", false), ("all again", true)] {
+        let package = write_app(&ws, SIDE, "1.0.0.0", None, &[empty(70032)]);
+        if !side {
+            std::fs::remove_file(package).unwrap();
+        }
+        let (_, model) = refresh_compared(&mut s, &ws, what);
+        let routines = &model.resolved.workspace.routines;
+        let go = routines.iter().position(|r| r.name == "Go").expect("Go");
+        let edges = (model.resolved.calls.all_edges()).expect("an uncut model keeps every edge");
+        let runs = (edges.iter()).any(|e| e.from_ix.get() == go && e.one().is_some());
+        assert_eq!(runs, side, "{what}");
+    }
+}
+
 /// ENG-1201: the workspace has a second object of the name that a dependency's extension extends, so the
 /// dependency's nodes are a copy that says so. A refresh that leaves those marks as they are keeps the
 /// dependency's resolutions; one that changes them doesn't.
@@ -3856,6 +3893,11 @@ fn a_page_part_added_and_removed_moves_an_unchanged_runner(mode: MemoryMode) {
     ws.edit("Host.Page.al", "                Visible = false;\n", "");
     refresh_and_compare(&mut s, &ws, "part shown again");
     assert_eq!(to_part(&mut s), 1, "shown again");
+    // ENG-1302: only the written namespace changes, and with it the page.
+    ws.edit("Host.Page.al", "Lines; \"PT", "Lines; Mill.\"PT");
+    let r = refresh_and_compare(&mut s, &ws, "part of another namespace");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert_eq!(to_part(&mut s), 0, "another page of that name");
     ws.write("Host.Page.al", PT_HOST);
     refresh_and_compare(&mut s, &ws, "own part removed");
     assert_eq!(to_part(&mut s), 0, "the part is gone");
@@ -3900,6 +3942,7 @@ in_both_modes!(
     extension_added_and_removed,
     name_collision_introduced_and_removed,
     a_second_object_of_a_bases_name_follows_the_package,
+    a_run_by_namespace_follows_a_package_that_goes_and_comes,
     a_shared_base_name_in_a_dependency_keeps_its_record,
     dependency_dispatch_over_a_workspace_enum,
     an_unseen_interface_binding_follows_the_workspace,

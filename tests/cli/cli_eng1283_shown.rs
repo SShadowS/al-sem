@@ -641,6 +641,8 @@ fn a_check_on_the_table_by_number_or_namespace_counts_too() {
         ("Oak Cask", "My.Room.\"Oak Cask\"", MAKES),
         ("Cask", "My.Room.Lid", "violated"),
         ("Cask", "My.Room.\"Oak Lid\"", "violated"),
+        // ENG-1302: compared whole, not up to the space.
+        ("Oak Cask", "My.Room.\"Oak Lid\"", "violated"),
         ("Cask", "53603", "violated"),
     ] {
         let guard = format!(

@@ -28,14 +28,16 @@ fn the_pass_and_the_lowerer_find_the_same_objects() {
     assert_eq!(found.len(), 6, "every object, every container: {found:?}");
 }
 
-/// ENG-1201: a comment or a line break inside a `namespace` or `using` name is no part of it. Break:
-/// take the node's text in `namespace_name`.
+/// ENG-1201: a comment or a line break inside a `namespace` or `using` name is no part of it, nor is a
+/// directive line, which alc 18.0.41 takes there and after `extends`. Break: take the node's text in
+/// `namespace_name`.
 #[test]
 fn a_comment_inside_a_namespace_is_no_part_of_it() {
     for (name, want) in [
         ("A.B", "A.B"),
         ("A./* old */B", "A.B"),
         ("A.\n    B", "A.B"),
+        ("A.\n#pragma warning disable\nB", "A.B"),
         ("A", "A"),
     ] {
         let af = parse(&format!(
@@ -323,11 +325,11 @@ pageextension 50104 PX extends "P Card"
             "column host:Code C1 [rec] @8:22",
             "table-relation-target dotted:P Entry|Item Code C1 @8:50",
             "table-relation-filter in:P Entry|Item Code:Code2 C1 @8:78",
-            "link-filter page:P Lines:Item Code Lines link=SubPageLink @9:51",
+            "link-filter page:\"P Lines\":Item Code Lines link=SubPageLink @9:51",
             "link-value host:Code Lines form=field link=SubPageLink @9:71",
-            "link-filter page:P Lines:Code2 Lines link=SubPageLink @9:78",
+            "link-filter page:\"P Lines\":Code2 Lines link=SubPageLink @9:78",
             "link-value host:Code Lines form=filter link=SubPageLink @9:99",
-            "link-filter page:P Lines:Code3 Lines link=SubPageLink @9:107",
+            "link-filter page:\"P Lines\":Code3 Lines link=SubPageLink @9:107",
             "link-filter page:page \"P Lines\":Item Code A1 link=RunPageLink @16:67",
             "link-value host:Code A1 form=field link=RunPageLink @16:87",
             "table-relation-target dotted:P Entry Code @24:39",
@@ -408,9 +410,9 @@ page 50101 P
             "calc-formula-filter in:P Entry|Amount:Item Code C fn=sum @7:53",
             "calc-formula-filter-value host:Code C fn=sum form=field @7:73",
             "calc-formula-filter in:P Entry|Amount:Code2 C [cond] fn=sum @9:14",
-            "link-filter page:P Lines:A L link=SubPageLink @17:64",
+            "link-filter page:\"P Lines\":A L link=SubPageLink @17:64",
             "link-value host:A L form=field link=SubPageLink @17:74",
-            "link-filter page:P Lines:B L [cond] link=SubPageLink @19:10",
+            "link-filter page:\"P Lines\":B L [cond] link=SubPageLink @19:10",
             "link-value host:B L [cond] form=field link=SubPageLink @19:20",
         ]
     );
@@ -492,7 +494,7 @@ table 50101 T
             "column host:NameA F1 [rec] [cond] @9:22",
             "column host:NameB F2 [rec] [cond] @11:22",
             "table-relation-target dotted:Item F1 [cond] @13:30",
-            "link-filter page:Pg A|Pg B:K P1 [cond] link=SubPageLink @19:28",
+            "link-filter page:\"Pg A\"|\"Pg B\":K P1 [cond] link=SubPageLink @19:28",
             "link-value host:Code P1 [cond] form=field link=SubPageLink @19:38",
             "table-relation-target dotted:Item F1 [cond] @32:26",
         ]

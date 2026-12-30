@@ -59,7 +59,7 @@ use crate::engine::l5::commit_scope::CbGraph;
 use crate::engine::l5::digest::{Crossing, CrossingSite, DigestEffectResult};
 pub(crate) use crate::engine::l5::recref_flow::KeptElsewhere;
 use crate::engine::l5::recref_flow::{
-    Atom, Atoms, RecRefFlow, RelevantGlobals, RelevantParams, TSet, eval,
+    Atom, Atoms, RecRefFlow, RelevantGlobals, RelevantParams, TSet, eval, may_pass,
 };
 use crate::engine::l5::snapshot::{CapabilitySnapshot, SnapshotGraphEdge};
 use crate::engine::l5::terminal_facts::TerminalFacts;
@@ -870,14 +870,10 @@ fn contradicts(reqs: &[Req], b: &Bindings) -> bool {
         .any(|&(i, v)| b.bools.iter().any(|&(j, w)| j == i && w != v))
 }
 
-/// Whether no table of `held` meets a requirement that it be (or not be) in `set`.
+/// Whether no table of `held` meets a requirement that it be (or not be) in `set`. A table that
+/// may be one of `set` meets both (ENG-1302).
 fn violates(held: &TSet, must_be_in: bool, set: &[String]) -> bool {
-    let in_set = |t: &Arc<str>| set.iter().any(|s| s.as_str() == &**t);
-    if must_be_in {
-        !held.iter().any(in_set)
-    } else {
-        held.iter().all(in_set)
-    }
+    !held.iter().any(|t| may_pass(t, must_be_in, set))
 }
 
 fn contradicts_tables(reqs: &[TableReq], b: &Bindings) -> bool {

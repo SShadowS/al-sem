@@ -50,8 +50,10 @@ pub enum ExprKind {
         enum_type: ExprId,
         value: String,
     },
-    /// `Database::"Customer"` and similar object references.
-    DatabaseReference(String),
+    /// `Database::"Customer"` and similar object references: the text without a written
+    /// namespace (`Database::KA.T` is `Database::T`), and that namespace. Objects of two
+    /// namespaces may share a name, so a reader of the name must check the namespace too.
+    DatabaseReference(String, Option<Box<Namespace>>),
     /// `a..b`
     RangeExpr {
         start: ExprId,
@@ -75,6 +77,10 @@ pub enum ExprKind {
     /// is preserved via `Origin::kind_text`; a `SyntaxIssue` is recorded.
     Unknown,
 }
+
+/// A namespace as written before an object's name, its parts unquoted (`KA."B"`: `KA.B`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Namespace(pub String);
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Literal {
@@ -115,7 +121,7 @@ impl ExprKind {
             ExprKind::Identifier(_)
             | ExprKind::QuotedIdentifier(_)
             | ExprKind::Literal(_)
-            | ExprKind::DatabaseReference(_)
+            | ExprKind::DatabaseReference(..)
             | ExprKind::Unknown => Vec::new(),
         }
     }

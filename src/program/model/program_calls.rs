@@ -3291,7 +3291,17 @@ impl<'a> Converter<'a> {
                             matches!(&o.id.key, ObjKey::Id(n) if n.to_string() == target_ref)
                         }
                     });
-                    let name = declared.map_or(target_ref.clone(), |o| o.name.to_string());
+                    // Of a codeunit that isn't known, the namespace is part of its spelling (ENG-1302).
+                    let written = (cs.argument_infos.get(idx))
+                        .and_then(|a| a.text.split_once("::"))
+                        .map(|(_, name)| name.trim())
+                        .filter(|name| {
+                            crate::program::body::features::namespaced_key(name).is_some()
+                        });
+                    let name = declared.map_or_else(
+                        || written.map_or(target_ref.clone(), str::to_string),
+                        |o| o.name.to_string(),
+                    );
                     Some(StartedCodeunit::Literal(format!("Codeunit {name}")))
                 }
             }

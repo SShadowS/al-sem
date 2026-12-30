@@ -114,7 +114,14 @@ pub enum ObjectRef {
     /// Plain `String`s, not [`SharedStr`] (S10.2): the resolver builds a
     /// transient `ObjectRef` per lookup, and the stored ones total 0.24 MiB on
     /// CG, so sharing would cost an allocation per lookup to save almost nothing.
-    Name { raw: String, normalized_lc: String },
+    Name {
+        raw: String,
+        normalized_lc: String,
+        /// The namespace written before the name, its parts unquoted; `None`: none is written, or
+        /// the place that made this reference doesn't keep it (a page control and
+        /// `impact_graph::facts` do).
+        namespace: Option<String>,
+    },
     /// A numeric AL object id reference.
     Id(i64),
 }
@@ -972,6 +979,16 @@ impl ObjectNode {
         self.namespaces.as_ref().map_or(&[], |n| &n.rivals)
     }
 
+    /// The namespace the object is in, in every build (`""`: the global one); `None` when not known.
+    #[must_use]
+    pub fn own_namespace(&self) -> Option<&str> {
+        // A file with errors may have lost its `namespace` line.
+        if self.parse_incomplete {
+            return None;
+        }
+        (self.namespaces.as_ref()).map_or(Some(""), |n| n.own.as_deref())
+    }
+
     /// Every name some build gives the object.
     pub fn names(&self) -> impl Iterator<Item = &SharedStr> {
         let others = self.namespaces.iter().flat_map(|n| &n.other_names);
@@ -1285,8 +1302,32 @@ pub(crate) fn parse_object_ref_value(value: &str) -> (ObjectRef, bool) {
     } else {
         let raw = unquote_identifier(base);
         let normalized_lc = raw.fold_identifier();
-        (ObjectRef::Name { raw, normalized_lc }, is_temporary)
+        let name = ObjectRef::Name {
+            raw,
+            normalized_lc,
+            namespace: None,
+        };
+        (name, is_temporary)
     }
+}
+
+impl ObjectRef {
+    /// The namespace this reference is written with.
+    #[must_use]
+    pub fn namespace(&self) -> Option<&str> {
+        match self {
+            ObjectRef::Name { namespace, .. } => namespace.as_deref(),
+            ObjectRef::Id(_) => None,
+        }
+    }
+}
+
+/// Whether an object whose namespace is `own` (`None`: not known) is in the namespace `written`; `None`
+/// when not known. AL always writes a namespace in full, whatever namespace the code itself is in (alc
+/// 18.0.41 refuses a part of it, AL0791).
+#[must_use]
+pub fn is_in_namespace(own: Option<&str>, written: &str) -> Option<bool> {
+    own.map(|own| own.eq_fold_identifier(written))
 }
 
 /// Strip a trailing `temporary` marker (case-insensitive) from an
@@ -1502,10 +1543,14 @@ pub fn extract_nodes(
             obj.page_controls
                 .iter()
                 .filter_map(|pc| {
+                    let mut target = parse_object_ref_value(&pc.target).0;
+                    if let ObjectRef::Name { namespace, .. } = &mut target {
+                        namespace.clone_from(&pc.target_namespace);
+                    }
                     Some(PageControlNode {
                         name_lc: pc.name.fold_identifier().into(),
                         kind: page_control_kind(&pc.kind)?,
-                        target: parse_object_ref_value(&pc.target).0,
+                        target,
                         hidden: pc.hidden,
                     })
                 })
@@ -1835,6 +1880,7 @@ pub(crate) mod test_fixtures {
             source_table: Some(ObjectRef::Name {
                 raw: "Customer".to_string(),
                 normalized_lc: "customer".to_string(),
+                namespace: None,
             }),
             table_no: Some(ObjectRef::Id(18)),
             source_table_temporary: true,
@@ -1846,6 +1892,7 @@ pub(crate) mod test_fixtures {
                 target: ObjectRef::Name {
                     raw: "Sales Line Subform".to_string(),
                     normalized_lc: "sales line subform".to_string(),
+                    namespace: None,
                 },
                 hidden: false,
             }],
@@ -1907,6 +1954,16 @@ mod tests {
             arms.reverse();
             assert_eq!(Access::of_arms(&arms), want, "{arms:?}");
         }
+    }
+
+    /// A file with errors may have lost its `namespace` line, so its object's namespace isn't known.
+    #[test]
+    fn a_file_with_errors_has_no_known_namespace() {
+        let mut o = fully_populated_object_node();
+        assert!(o.parse_incomplete);
+        assert_eq!(o.own_namespace(), None);
+        o.parse_incomplete = false;
+        assert_eq!(o.own_namespace(), Some("Fabrikam"));
     }
 
     /// ENG-493: one type as AL reads it, spelled two ways, is one type; two types are never one.
@@ -2119,6 +2176,7 @@ page 50100 "Card"
             Some(ObjectRef::Name {
                 raw: "Customer".to_string(),
                 normalized_lc: "customer".to_string(),
+                namespace: None,
             })
         );
         assert!(!page.source_table_temporary);
@@ -2132,6 +2190,7 @@ page 50100 "Card"
                 target: ObjectRef::Name {
                     raw: "Sales Line Subform".to_string(),
                     normalized_lc: "sales line subform".to_string(),
+                    namespace: None,
                 },
                 hidden: false,
             }
@@ -2167,6 +2226,7 @@ page 50102 "TempCard"
             Some(ObjectRef::Name {
                 raw: "Customer".to_string(),
                 normalized_lc: "customer".to_string(),
+                namespace: None,
             }),
             "the temporary marker must not leak into the resolved name"
         );
@@ -2190,6 +2250,7 @@ page 50104 "NsCard"
             Some(ObjectRef::Name {
                 raw: "Acc. Schedule Line".to_string(),
                 normalized_lc: "acc. schedule line".to_string(),
+                namespace: None,
             })
         );
     }
@@ -2238,6 +2299,7 @@ codeunit 50104 "Item Helper"
             Some(ObjectRef::Name {
                 raw: "Item".to_string(),
                 normalized_lc: "item".to_string(),
+                namespace: None,
             })
         );
         assert_eq!(objs[0].source_table, None, "SourceTable is not Codeunit");
@@ -2402,6 +2464,7 @@ page 50108 "Same Value Both Branches"
             Some(ObjectRef::Name {
                 raw: "Customer".to_string(),
                 normalized_lc: "customer".to_string(),
+                namespace: None,
             }),
             "identical values across branches must resolve, not degrade"
         );
@@ -2436,6 +2499,7 @@ page 50109 "Same Table Different Case"
             Some(ObjectRef::Name {
                 raw: "Customer".to_string(),
                 normalized_lc: "customer".to_string(),
+                namespace: None,
             }),
             "same-table-different-case across branches must resolve (semantic \
              identity via normalized_lc), never degrade on raw-text case \

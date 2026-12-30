@@ -1101,6 +1101,15 @@ codeunit 50130 "GT Logged"
     begin
     end;
 
+    // ENG-1302: the loaded table isn't surely in that namespace, so the write has no table.
+    procedure Opened()
+    var
+        R: RecordRef;
+    begin
+        R.Open(Database::System.Diagnostics."Change Log Setup");
+        R.Insert();
+    end;
+
     [IntegrationEvent(false, false)]
     procedure OnAsked()
     begin
@@ -1358,6 +1367,7 @@ fn a_write_to_a_table_that_is_always_logged_is_unknown() {
         ("SinceV29", "unknown"),
         ("Stored", "unknown"),
         ("Helper", "unknown"),
+        ("Opened", "unknown"),
         ("Customer", "except"),
         ("Temp", "no"),
         ("BehindFalse", "no"),

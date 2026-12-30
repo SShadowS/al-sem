@@ -547,6 +547,7 @@ fn enum_by_name(cx: &ClosedEnumCx, name: &str, from: &ObjectNodeId) -> Option<Ob
     let object_ref = ObjectRef::Name {
         raw: name.to_string(),
         normalized_lc: name.fold_identifier(),
+        namespace: None,
     };
     unique_enum(cx, from, &object_ref)
 }
@@ -1364,6 +1365,7 @@ enum 50106 "Other Kind" implements "Other Strategy"
             crate::program::node_extract::ObjectRef::Name {
                 raw: "Nowhere".into(),
                 normalized_lc: "nowhere".into(),
+                namespace: None,
             },
         ));
         assert!(!super::enum_covered_by_routes(

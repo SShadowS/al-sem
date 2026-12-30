@@ -41,7 +41,9 @@
 
 use crate::engine::l4::summary_runner::event_publisher_param;
 use crate::engine::l5::snapshot::SnapshotGraphEdge;
-use crate::program::body::features::{PCFNNode, PCallSite, PCallee, PlatformBinding, TableCase};
+use crate::program::body::features::{
+    NAMESPACE_END, PCFNNode, PCallSite, PCallee, PlatformBinding, TableCase, namespaced_key,
+};
 use crate::program::model::calls::CallTarget;
 use crate::program::model::recref_alias::{BindSite, RecRefBind, bind_sites};
 use crate::program::model::workspace::ModelParameter;
@@ -1869,7 +1871,7 @@ impl<'a> RecRefFlow<'a> {
                 v.table_id
                     .as_deref()
                     .and_then(|id| self.table_names.get(id).cloned())
-                    .or_else(|| v.table_name.as_deref().map(|n| Arc::from(lc(n))))
+                    .or_else(|| (v.table_name.as_deref()).map(|n| Arc::from(declared_table(n))))
             })
             .map_or_else(|| self.anything(), |t| Atoms::from([Atom::Table(t)]))
     }
@@ -2527,8 +2529,59 @@ fn reaches(q: Option<(u32, u32)>, p: (u32, u32)) -> bool {
 
 /// Whether a condition passes on some table of `held`.
 fn cond_holds(held: &Val, (_, must_in, tables): &Cond) -> bool {
-    let passes = |t: &Arc<str>| tables.iter().any(|x| x.as_str() == &**t) == *must_in;
-    held.as_ref().is_none_or(|h| h.iter().any(passes))
+    held.as_ref()
+        .is_none_or(|h| h.iter().any(|t| may_pass(t, *must_in, tables)))
+}
+
+/// Whether a check that its table is (or is not) one of `tables` may pass on `held`.
+pub(crate) fn may_pass(held: &str, must_be_in: bool, tables: &[String]) -> bool {
+    if must_be_in {
+        tables.iter().any(|t| same_table(held, t) != Some(false))
+    } else {
+        !tables.iter().any(|t| same_table(held, t) == Some(true))
+    }
+}
+
+/// ENG-1302: whether the table a RecordRef holds is the one a check names, both folded, a written
+/// namespace in front of [`NAMESPACE_END`]. `None`: not known.
+///
+/// AL writes a namespace in full (AL0791), so two different whole names are two tables. Two equal ones
+/// may be: two dependencies that don't know each other may each have `Mill.Crate` (alc 18.0.41 accepts
+/// it), and an app between them hands the record of the one to the check of the other. Two names
+/// without a namespace are compared as they are. With one on one side only, the same last name may be
+/// either table.
+fn same_table(held: &str, checked: &str) -> Option<bool> {
+    // Nothing in front: the table `"Mill.Crate"` or the `Crate` of `Mill` ([`declared_table`]).
+    if let Some(dotted) = held.strip_prefix(NAMESPACE_END) {
+        let may_be = match checked.split_once(NAMESPACE_END) {
+            Some(whole) => dotted == whole.1 || dotted.rsplit_once('.') == Some(whole),
+            None => dotted == checked || dotted.rsplit_once('.').is_some_and(|d| d.1 == checked),
+        };
+        return (!may_be).then_some(false);
+    }
+    let may_be = match (
+        held.split_once(NAMESPACE_END),
+        checked.split_once(NAMESPACE_END),
+    ) {
+        (None, None) => return Some(held == checked),
+        (Some(_), Some(_)) => held == checked,
+        // A table's own name may hold quotes and a dot, as a name with a namespace does.
+        (Some((_, name)), None) => name == checked || checked.contains('"'),
+        (None, Some((_, name))) => held == name,
+    };
+    (!may_be).then_some(false)
+}
+
+/// The table a record variable's declaration names, for [`same_table`]. `name` lost the quotes of a
+/// lone quoted name (`parse_record_table_name`), so only one that still has some is surely one with
+/// a namespace. One without a quote that has a dot and no white space may be either: it gets
+/// [`NAMESPACE_END`] in front. `No. Series` is surely a table: only a quoted name holds a space.
+fn declared_table(name: &str) -> String {
+    match namespaced_key(name) {
+        Some(whole) if name.contains('"') => whole,
+        Some(_) if !name.contains(char::is_whitespace) => format!("{NAMESPACE_END}{}", lc(name)),
+        _ => lc(name),
+    }
 }
 
 /// ENG-159: which bindings (by position) an argument of call `cs` may see. The call reads its
@@ -2632,7 +2685,8 @@ fn named_part(site: &BindSite<'_>, f: &Facts) -> Option<Part> {
         RecRefBind::GetTable => Some(Part::Copy(text_key(f, arg))),
         RecRefBind::Open => {
             let (kw, name) = arg.split_once("::")?;
-            let table = lc(name.trim()).replace("\"\"", "\"");
+            let table =
+                namespaced_key(name).unwrap_or_else(|| lc(name.trim()).replace("\"\"", "\""));
             kw.trim()
                 .eq_fold_identifier("database")
                 .then(|| Part::Atoms(Atoms::from([Atom::Table(Arc::from(table))])))

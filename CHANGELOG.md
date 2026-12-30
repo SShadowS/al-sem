@@ -331,6 +331,36 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Changed (ENG-1302: an object named with its namespace is the one of that namespace)
+
+- `Codeunit::Mill.Crane`, `Page::Mill.Board`, `Database::Mill.Crate` and `part(Sub; Mill.Board)` are now read with their
+  namespace. The name stands for a loaded object only when that object is surely in the namespace. Before, with 3.1.0,
+  such a name fitted no object at all, so a run of our own object was not known; now `alsem` follows it.
+- Where the object of that namespace isn't loaded, or its namespace differs between builds, the run, the part, the
+  background start or the opened table is not known, also when an object of another namespace has the same last name.
+  The reason names such a run in full, `Codeunit.Run(Mill.Crane)`; 3.1.0 wrote `Codeunit.Run(<dynamic>)`. The same holds
+  while a dependency isn't loaded, or one of a dependency's own, unless the object is your own app's, isn't `Moved`, and every
+  build has it under that name: the missing app may have the one that is meant. Load all packages to get these answers.
+- `alsem query touches --field` reads the `SubPageLink` of such a part with the page of its namespace. Where that page
+  isn't loaded or isn't surely the one meant, the link is a candidate (`linked-page-not-resolved`,
+  `namespace-not-decided`) instead of a reference to a field of another page's table, as in 3.1.0.
+- A check on the table a `RecordRef` or a `Variant` holds (`if R.Number <> Database::Mill.Crate then exit;`) compares
+  whole names when both have a namespace: two different ones are two tables. Two equal ones may still be two tables,
+  since two apps that don't know each other may each have a `Mill.Crate`. With a namespace on one side only, it may be
+  the same table or another. In both cases `prove` counts the code on either side of the check as code that may run. In
+  3.1.0 a record declared with its namespace and a check written without one were two different tables.
+- A table's number that is handed on as a value and written with its namespace is no longer told apart from others.
+  Known limit: `prove` can then say `yes` for code that a check on the number skips, as in 3.1.0 (ENG-1288).
+- Known limit: a setup of the global triggers that names a table with its namespace is still read by the last name alone,
+  so it turns them on for our own `Crate` too (ENG-1288). Where the table that a
+  `RecordRef` is opened with isn't known, a write on it may run them if a setup turns them on for a table with that last
+  name.
+- Known limit: a variable declared with a namespace, such as `C: Codeunit Mill.Crane` or `P: Page Mill.Board`, is still
+  read by its last name alone, as in 3.1.0: where Mill's isn't loaded and you have an object of that name, `prove` can
+  say `no` from yours (ENG-1301). `Codeunit.Run(Codeunit::Mill.Crane)` does not.
+- Known limit: the publisher in an `[EventSubscriber]` attribute is still read by its last name alone, as in 3.1.0, so a
+  subscriber of `Database::Mill.Crate` counts for our own `Crate` too (ENG-1206, ENG-1209).
+
 ### Changed (ENG-1237: grammar tree-sitter-al `main` at `8abd83e3`, package still v5.4.0)
 
 - The grammar now parses an object whose header has only a part in `#if`: the name, the number and the name, `extends`
@@ -6749,8 +6779,8 @@ verdict, exit code, skip or pass record depends on it.
   (`a_split_attribute_reads_a_verbatim_argument_in_its_place`).
 - **`Database::KA.T`, `Codeunit::KA.X` (#48, #50):** a namespace-qualified name after an
   object-type prefix is now one reference (was `Database::KA` with a member `T`). Its IR text keeps
-  the last segment as written (`Database::T`, `Database::"T"`), since objects carry no namespace
-  and every reader splits the text at `::`.
+  the last segment as written (`Database::T`, `Database::"T"`), since every reader splits the text
+  at `::`; the namespace stands beside it (ENG-1302).
 - **`part(Sub; KA.P)`, `part(Sub; 50162)` (#49, #51):** a part's source page may be qualified or
   a number (both were an ERROR; the number swallowed the next object). The page control's target
   is the last segment of a qualified name, and a number stays a number (`ObjectRef::Id`).
