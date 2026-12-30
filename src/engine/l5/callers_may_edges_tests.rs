@@ -1358,6 +1358,44 @@ fn a_target_behind_a_check_may_not_run_for_the_other_questions_either() {
     check(&cases.concat(), cu);
 }
 
+/// ENG-1281 and ENG-1262 on one subscriber: its write is sure only when nothing has to bind its codeunit
+/// AND it surely doesn't leave for the record. Beside the target in the same event, and before the call.
+/// Discrimination, each alone: `!may_leave` out of `eval_pending` makes the fourth case beside the target
+/// `yes`, `!bound_by_hand` there the second.
+#[test]
+fn a_subscriber_bound_by_hand_that_may_leave_needs_both_settled() {
+    let guard = "if Rec.IsTemporary() then exit;";
+    let sub = |name: &str, body: &str| {
+        format!(
+            "[EventSubscriber(ObjectType::Codeunit, Codeunit::\"M C\", 'Sent', '', false, false)] local procedure {name}(var Rec: Record \"M Row\") var L: Record \"M Log\"; begin {body} end;"
+        )
+    };
+    // `how`: whether the writer's codeunit is bound by hand.
+    let program = |t: &str, how: &str, one: &str, go: &str| {
+        cu(&format!(
+            "[InternalEvent(false)] local procedure Sent(var Rec: Record \"M Row\") begin end; local procedure Target() begin end; procedure Go() var Rows: Record \"M Row\" {t}; begin Sent(Rows); {go} end; {}",
+            sub("One", one)
+        )) + &format!(
+            "codeunit 50111 \"M Hand\" {{ Access = Internal; {how} {} }}",
+            sub("Two", &format!("{guard} L.Insert();"))
+        )
+    };
+    let (temp, manual) = ("temporary", "EventSubscriberInstance = Manual;");
+    let both = |t: &str, how: &str| {
+        [("Target();", ""), ("", "Target();")].map(|(one, go)| program(t, how, one, go))
+    };
+    let cases = [
+        ("yes", both("", "")),
+        ("unknown", both("", manual)),
+        ("unknown", both(temp, manual)),
+        ("unknown", both(temp, "")),
+    ];
+    let cases = cases.map(|(a, two)| two.map(|code| (a, code)));
+    let cases = cases.concat();
+    let cases = (cases.iter()).map(|(a, code)| (*a, "M C::Target", PENDING, code.as_str()));
+    check(&cases.collect::<Vec<_>>(), str::to_string);
+}
+
 /// ENG-1281: only `Page.Run` and `Page.RunModal` are judged as a run of a page. Stated by hand: today no
 /// program has another call that leads into a page with an argument and surely runs what stands there.
 /// Discrimination: with `PCallee::Member { .. } => true` the calls on `P` and `CurrPage` count.
@@ -1411,6 +1449,7 @@ fn a_page_events_subscriber_that_may_leave_is_no_sure_write() {
     };
     let fields = "\"M Shelf\" { fields";
     let kind = "\"M Shelf\" { TableType = Temporary; fields";
+    let manual = "Internal; EventSubscriberInstance = Manual;";
     let on = |body: &str, from: &str, to: &str| {
         let code = program("", body);
         assert_eq!(code.matches(from).count(), 1, "{from}");
@@ -1454,6 +1493,9 @@ fn a_page_events_subscriber_that_may_leave_is_no_sure_write() {
             "unknown",
             on(leaves, fields, kind).replace(plain, &with("")),
         ),
+        // ENG-1262: bound by hand, on a page's event.
+        ("unknown", on("L.Insert();", "Internal;", manual)),
+        ("unknown", on(leaves, "Internal;", manual)),
     ];
     // Ways to open the page that nobody has judged: a page variable, alone and given a record; another
     // page's action or part; a lookup page; a page chosen at run time; a run elsewhere on a temporary

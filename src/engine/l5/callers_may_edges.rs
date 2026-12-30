@@ -1,6 +1,7 @@
 //! The edges of the callers' context walk that only MAY run what they lead to: the subscriber of a
 //! table event that leaves at once for a temporary record or without `RunTrigger`, where the raising
-//! operation does not settle that, and a platform event that a filter text only may raise.
+//! operation does not settle that, a platform event that a filter text only may raise, and (down only)
+//! a subscriber that is bound by hand.
 //!
 //! What is found over such an edge blocks a `no` and is no witness: with nothing else the answer is
 //! `unknown`. Up the callers the path carries [`MAY_RUN`]; for the writes before a call
@@ -56,6 +57,12 @@ pub(super) fn may_raise(g: &SitedGraph, st: &Site) -> bool {
     st.via() == "platformEvent"
         && st.conditions & condition_mask(["mayRaise"]) != 0
         && page_routine_name(g, st.to).is_none()
+}
+
+/// ENG-1262: whether `st` is an event's way to code that needs `BindSubscription` first. Never sure, also
+/// right behind one: the codeunit itself, or whoever else holds it, may have unbound it.
+pub(super) fn bound_by_hand(st: &Site) -> bool {
+    st.conditions & condition_mask(["manualBinding"]) != 0
 }
 
 /// The call of `r` that makes the call-result operation `o`.
@@ -536,14 +543,18 @@ impl Visitor<'_, '_> {
                         .map(|&x| &g.sites()[x as usize])
                         .filter(|x| x.guard & st.guard == 0)
                         .map(|x| {
-                            let may = self.may_exit_at(st, x.guard) || self.may_always_exit(x);
+                            let may = bound_by_hand(x)
+                                || self.may_exit_at(st, x.guard)
+                                || self.may_always_exit(x);
                             (x.to, may)
                         })
                         .collect()
                 } else {
                     let may = st.via() == "eventFlow" && self.may_leave_first(st);
                     // ENG-1243: some build runs another overload.
-                    vec![(st.to, may || may_raise(g, st) || g.is_by_build_call(s))]
+                    let by_build = g.is_by_build_call(s);
+                    let may = may || may_raise(g, st) || bound_by_hand(st) || by_build;
+                    vec![(st.to, may)]
                 };
                 let opened = &ix.model.calls.platform_sites;
                 for (to, may) in next {

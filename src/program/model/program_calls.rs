@@ -4828,6 +4828,7 @@ impl Converter<'_> {
                             t.id.clone(),
                             !route.conditions.is_empty(),
                             raise.undecided(exits, record_not_temporary),
+                            route.conditions.contains(&Condition::ManualBinding),
                         )),
                     },
                     Target::MissingFromModel => c.adapter_routes_dropped += 1,
@@ -4842,12 +4843,14 @@ impl Converter<'_> {
             }
         }
         out.sort();
-        out.dedup();
+        // Two readings that differ only in the binding are one edge, not bound by hand (`false` sorts first).
+        out.dedup_by(|a, b| (&a.0, &a.1, a.2, a.3) == (&b.0, &b.1, b.2, b.3));
         out.into_iter()
-            .map(|(event_id, to, conditional, may_exit)| {
+            .map(|(event_id, to, conditional, may_exit, by_hand)| {
                 let meta = crate::program::model::calls::TableEventMeta {
                     event_id,
                     conditional,
+                    by_hand,
                     may_exit,
                 };
                 let mut e = CallEdge::base(ix, &r.id, &op.id, &op.id);
@@ -4886,7 +4889,7 @@ impl Converter<'_> {
         c: &mut SiteCensus,
     ) -> Vec<CallEdge> {
         use crate::engine::l4::combined_graph::TriggerFires;
-        let mut out: Vec<(String, String, bool)> = Vec::new();
+        let mut out: Vec<(String, String, bool, bool)> = Vec::new();
         for publisher in &pe.edge.routes {
             let RouteTarget::Routine(pid) = &publisher.target else {
                 continue;
@@ -4904,6 +4907,7 @@ impl Converter<'_> {
                         t.id.clone(),
                         event_id.clone(),
                         !publisher.conditions.is_empty() || !route.conditions.is_empty(),
+                        route.conditions.contains(&Condition::ManualBinding),
                     )),
                     // A workspace subscriber the model lacks: a loss.
                     Target::MissingFromModel => c.adapter_routes_dropped += 1,
@@ -4917,7 +4921,7 @@ impl Converter<'_> {
         out.sort();
         out.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
         out.into_iter()
-            .map(|(to, event_id, conditional)| {
+            .map(|(to, event_id, conditional, by_hand)| {
                 // Keyed by the call's own ids: its site (where its guards are recorded,
                 // `param_guard`) and its operation. A reader that binds a call site's arguments
                 // to its callees skips this kind: the subscriber takes none of them.
@@ -4937,6 +4941,7 @@ impl Converter<'_> {
                 e.table_event = Some(crate::program::model::calls::TableEventMeta {
                     event_id,
                     conditional,
+                    by_hand,
                     may_exit: crate::program::table_event_guard::EntryExits::NONE,
                 });
                 e

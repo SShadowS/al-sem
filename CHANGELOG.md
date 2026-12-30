@@ -232,6 +232,8 @@ line says so where it was not asked, or where it answered right.
 - `alsem policy check`: a rule on `capability.resource.http.method`, such as one that forbids `Post`, doesn't see the
   method of a request sent with `HttpClient.Send`. al-sem knows that call only as `Send`, so the rule passes also when the
   request is a POST. To catch these calls too, let the rule name `Send` as well (ENG-1292).
+- `writes-table` says `yes` for a write in a subscriber whose codeunit is bound by hand
+  (`EventSubscriberInstance = Manual`), also where no code binds it (ENG-563).
 - When code writes a single row (`Insert`, `Modify`, `Delete`, `Rename`), `callers-have-pending-writes` can say `yes` in
   code that runs before Business Central opens that write: a subscriber of the `OnBefore…` event, the table's own
   trigger, a table extension's `OnBefore…` or `On…` trigger (such as `OnBeforeModify` and `OnModify`), and what these
@@ -441,8 +443,7 @@ line says so where it was not asked, or where it answered right.
 - Where the answer stays the same, the result can list more reasons under `blockedBy` and count more evidence than
   before, because the search no longer stops at such a write.
 - **Known limits:** the answer can still be a wrong `yes` when a page raises the event with its own record and was opened
-  with a temporary one (ENG-1152), in the cases of ENG-1244 (listed under the known limits above), and when the
-  subscriber's codeunit has `EventSubscriberInstance = Manual` and nobody bound it (ENG-1262).
+  with a temporary one (ENG-1152), and in the cases of ENG-1244 (listed under the known limits above).
 - **What to do:** nothing. A script that reads the answers can get `unknown` where it got `yes`.
 
 ### Changed (ENG-1262: less work for the callers questions about open writes)
@@ -451,6 +452,21 @@ line says so where it was not asked, or where it answered right.
   routine's calls again for each call before the place asked about, or every call of the program for each trigger that
   an XMLport import runs. They work out only once per caller where it may run unknown code. No answer and no reason
   changes.
+
+### Fixed (ENG-1262: a wrong `yes` for a write in a subscriber that nobody bound)
+
+- `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, counted what a subscriber
+  writes as surely written, even when its codeunit has `EventSubscriberInstance = Manual` and so runs only after
+  `BindSubscription`. Such a write alone no longer gives a `yes`, but for the limits below: when nothing else is written
+  before, the answer is now `unknown`, also where the codeunit is certainly bound. al-sem doesn't check the binding.
+- Where the answer stays the same, the result can list more reasons under `blockedBy` and count more evidence than
+  before, because the search no longer stops at such a write.
+- **Known limits (ENG-1311):** the answer is `unknown`, though `yes` would be right, where `BindSubscription` stands right
+  before, where another subscriber in the same codeunit runs, and where only one build has the property. When the asked
+  routine runs only from such a subscriber, the answer can still be `yes`, though nothing binds the codeunit.
+- **Known limits (ENG-1244):** the answer can also still be a wrong `yes` when a called procedure validates a field and a
+  subscriber of another field of that table writes the same table as the one bound by hand, or when it hands a temporary
+  record of that table to a procedure that writes it.
 
 ### Changed (ENG-1235: less work for each further callers question on a running server)
 

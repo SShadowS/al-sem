@@ -301,6 +301,7 @@ mod cli_eng1211_data_item_per_arm;
 mod cli_eng1226_division;
 mod cli_eng1237_header_parts;
 mod cli_eng1259_not_judged;
+mod cli_eng1262_bound_by_hand;
 mod cli_eng1271_twin_tests;
 mod cli_eng1283_shown;
 mod cli_eng12_record_ops;

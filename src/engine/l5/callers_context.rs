@@ -3013,6 +3013,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 });
                 // ENG-452: what a sibling of an isolated event wrote ended with its own transaction.
                 if let Some((t, true)) = &wrote
+                    && !may_edges::bound_by_hand(&o)
                     && !may_leave
                     && !self.ix.isolated_in_every_build(r)
                 {
@@ -3067,9 +3068,14 @@ impl<'a, 'c> Visitor<'a, 'c> {
                             "its record is temporary or that code does not run"
                         } else if self.ix.isolated_in_every_build(r) {
                             "it runs in a transaction of its own (the event is isolated)"
-                        } else {
+                        } else if may_leave && may_edges::bound_by_hand(&o) {
+                            "it leaves at its start or nothing binds its codeunit \
+                             (`EventSubscriberInstance = Manual`)"
+                        } else if may_leave {
                             "it leaves at its start, as it does for a temporary record or without \
                              `RunTrigger`"
+                        } else {
+                            "nothing binds its codeunit (`EventSubscriberInstance = Manual`)"
                         };
                         self.block(
                             "effects-incomplete",
@@ -3699,7 +3705,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     to.map_or("a call", |t| t.name.as_str()),
                     if to.is_some_and(|t| self.cone_write(&t.id).is_some()) {
                         "may write: through a configured dispatch, to a record that may be \
-                         temporary, or in code that may not run"
+                         temporary, or in code that may not run, such as a subscriber that is not \
+                         known to be switched on (`BindSubscription`)"
                     } else {
                         "writes only through a configured dispatch"
                     }
@@ -4195,7 +4202,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         && let Some(sub) = self.ix.row_for(g, x.to, None)
                     {
                         out.fwd.push((Some(bs.id().to_string()), sub.id.clone()));
-                        if self.may_leave_first(&x) {
+                        if may_edges::bound_by_hand(&x) || self.may_leave_first(&x) {
                             out.may.extend(out.fwd.last().cloned());
                         }
                     }
@@ -4207,7 +4214,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
         }
         for e in self.ix.table_events_of(&r.id) {
             out.fwd.push((Some(e.site.to_string()), e.to.to_string()));
-            if e.open || (e.event).is_some_and(|m| self.may_exit(r, e.site, m.may_exit)) {
+            let may = |m: &crate::program::model::calls::TableEventMeta| {
+                m.by_hand || self.may_exit(r, e.site, m.may_exit)
+            };
+            if e.open || e.event.is_some_and(may) {
                 out.may.extend(out.fwd.last().cloned());
             }
         }
