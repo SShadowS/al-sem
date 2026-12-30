@@ -73,7 +73,7 @@ fn discover_fixtures() -> Vec<String> {
     out
 }
 
-/// The inheritedFactKey (op|resourceKind|resourceId|confidence|tempClass) —
+/// The inheritedFactKey (op|resourceKind|resourceId or HTTP method|confidence|tempClass) —
 /// mirrors `capability_cone::inherited_fact_key` over the PROJECTED fact, whose
 /// `extra` is already JSON.
 ///
@@ -99,7 +99,12 @@ fn inherited_fact_key(f: &PCapabilityFact) -> String {
         "{}|{}|{}|{}|{}",
         f.op,
         f.resource_kind,
-        f.resource_id.as_deref().unwrap_or(""),
+        // ENG-809: an HTTP call names no resource, its method stands there (only its `extra` has
+        // one). Not mirrored: production's class `np` (ENG-949), no fixture needs it.
+        f.resource_id
+            .as_deref()
+            .or_else(|| f.extra.as_ref()?.get("method")?.as_str())
+            .unwrap_or(""),
         f.confidence,
         if projected_fact_is_known_temp(f) {
             "kt"

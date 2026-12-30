@@ -64,6 +64,8 @@ pub(crate) use key_classes::{close_shard, filter_by_class};
 /// from carries `buildChooses: true`. ENG-1227: `tableEventsByBuild`, only when there is one.
 /// ENG-1201: in `schemaFacts` the fields and keys of an extension that may extend several tables carry
 /// `mayExtend`, and a key of it that names a field of its table `namesBaseField: true`.
+/// ENG-809: the `extra` of an HTTP row carries `possible: true` when it isn't proved that the
+/// procedure with the call makes it on every run that no error stops. A file written before has no such mark: there it means "not told", not "sure".
 pub const SNAPSHOT_SCHEMA_VERSION: i64 = 6;
 
 /// The oldest schema version the loader (`gate::snapshot_deserialize`) reads.
@@ -2992,6 +2994,7 @@ page 50818 "T5 I-3 Wizard Alpha"
         body.extra = Some(SnapCapabilityExtra::Http {
             method: "POST".to_string(),
             body_arg_source: Some(tf(2)),
+            possible: false,
         });
         let mut storage = fact(&p_routine());
         storage.resource_kind = "storage".to_string();
@@ -3544,6 +3547,7 @@ page 50818 "T5 I-3 Wizard Alpha"
             extras.push(SnapCapabilityExtra::Http {
                 method: s("GET"),
                 body_arg_source: Some(v.clone()),
+                possible: true,
             });
             extras.push(SnapCapabilityExtra::Storage {
                 key_arg_source: Some(v.clone()),

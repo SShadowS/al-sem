@@ -521,7 +521,7 @@ fn explain_and_digest_answer_with_every_effect_flag() {
         assert_eq!(says, flags.contains(&"--writes-table"), "{flags:?}: {out}");
     }
     // Every form of digest's JSON says it.
-    for (schema, version) in [("5", "5.4.0"), ("4", "4.5.0"), ("3", "3.8.0")] {
+    for (schema, version) in [("5", "5.5.0"), ("4", "4.6.0"), ("3", "3.9.0")] {
         let form = ["--schema", schema, "--format", "json"];
         let out = alsem(&[&["digest", ws][..], &one, &table, &form].concat());
         assert!(

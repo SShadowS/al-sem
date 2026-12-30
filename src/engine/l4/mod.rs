@@ -52,6 +52,8 @@ pub mod declared_census;
 // #160 step 4: the one execution relation a view builds (graph, SCC, the
 // dependency half's uncertainty), from one call split.
 pub mod exec_relation;
+// ENG-809: which HTTP calls of a routine not every run of it is proved to make.
+mod http_choice;
 // Cone-memory step 1: the cone's inherited facts as 8-byte refs into shared
 // tables, read through borrowed views (`InheritedFacts`, `FactRef`).
 pub mod inherited_facts;

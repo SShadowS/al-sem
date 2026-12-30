@@ -76,7 +76,7 @@ exit code 2 (ENG-268). A build that reads the violations of `policy check` can f
 | `analyze` / with `--with-evidence` | 1.0.0 / 2.0.0 | **3.0.0 / 3.1.0** |
 | `prove` / with a filter | 2.11.0 / 2.12.0 | 2.34.0 / 2.35.0 |
 | `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.3.0 (4.4.0, 3.17.0) |
-| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.4.0 (4.5.0, 3.8.0, 2.7.0) |
+| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.5.0 (4.6.0, 3.9.0, 2.8.0) |
 | `explain` | `al-sem.explain/4` | `al-sem.explain/5` |
 | `fingerprint --routine` | 2.0.0 | 2.1.0 |
 | snapshot file (`payload.snapshotSchemaVersion`) | 5 | 6 (5 is still read) |
@@ -234,6 +234,9 @@ line says so where it was not asked, or where it answered right.
   request is a POST. To catch these calls too, let the rule name `Send` as well (ENG-1292).
 - `writes-table` says `yes` for a write in a subscriber whose codeunit is bound by hand
   (`EventSubscriberInstance = Manual`), also where no code binds it (ENG-563).
+- `callers-have-pending-writes` can say a WRONG `yes` when a page extension's own `OnOpenPage` trigger first leaves with
+  `if Rec.IsTemporary() then exit` and the table declares a procedure `IsTemporary` of its own. al-sem doesn't read which
+  way that procedure decides; `unknown` would be right. 3.1.0 does the same (ENG-1290).
 - When code writes a single row (`Insert`, `Modify`, `Delete`, `Rename`), `callers-have-pending-writes` can say `yes` in
   code that runs before Business Central opens that write: a subscriber of the `OnBefore…` event, the table's own
   trigger, a table extension's `OnBefore…` or `On…` trigger (such as `OnBeforeModify` and `OnModify`), and what these
@@ -842,6 +845,59 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
   call only now say "a platform call or division" and "whether that happens here is not known".
 - **`alsem policy check`:** a rule of your own on `capability.resourceKind: error` now also fires for such a division,
   though it fails only for some values.
+
+### Fixed (ENG-809: a policy on one HTTP method missed it behind a nearer call with another)
+
+- Of the HTTP calls that a routine reaches through others, al-sem could keep only the nearest, whatever its method. So a
+  rule of `alsem policy check` that forbids `Post` (`capability.resource.http.method: Post`) passed a routine that calls
+  something with a `Get` first and something with a `Post` behind it, or one shared procedure that makes both. alsem
+  3.1.0 did too. Now each method counts, so such a rule can report routines that passed before.
+- **Such a report can mean "may send", and then says so.** A call without that mark is certain: apart from the
+  exceptions below, every run of the procedure that makes it sends with this method, unless an error or the `Quit`,
+  `Skip` or `Break` of a running report or XMLport stops the run. "Possible" means that al-sem couldn't prove that; it
+  doesn't mean that the call is unlikely. That is so for a shared procedure with `case Verb of`, and for most calls under
+  an `if` or `while`, or after an `exit` under one, unless every way sends with the same method. It is also so after
+  another call under a condition when that call hands on anything but a written-out text or whole number, or when the
+  procedure stands in a report or an XMLport or sees a variable of one.
+  - The exceptions, where the method stays certain: in a procedure with one method, a run that doesn't send because of a
+    test for an empty text (`if Url = '' then exit`) or of a stored record's `Get` by fixed values (`Setup.Get()`), when
+    no other condition stands around that test; a `for` or
+    `foreach` with nothing to run over, unless its body always leaves the procedure; and a call in only one arm of an
+    `#if`.
+  - The report then has `confidence.level: "possible"` instead of `"likely"`, its text says `may send Post: ...`, and the
+    rule's summary counts it in `routinesMatchedPossible` ("all only possible" when no report is certain).
+    Many reports that were certain before are marked so now.
+  - It still counts as a match, never as passed, and the level of a SARIF result and `--fail-on` go by the severity as
+    before.
+  - A rule that names no method ("any HTTP") has no such mark. One that names several has it when no single call is
+    certain, though one of them may surely be sent.
+  - When only a configured workflow reaches the rule's methods, the report is certain if the workflow surely sends one of
+    them, and says `sends Get only if such a workflow is set up`. When other code may send one of the rule's methods, but
+    surely sends none, the report is "possible", and also names a workflow that surely sends one, with the method.
+  - In the JSON a finding has `configuredWorkflow` when a workflow adds a method: the `name` of the workflow's codeunit,
+    the methods that it `sends` surely and other code doesn't surely send, and in `maySend` those that only it may send.
+    A report that is certain by other code can have it too. When a workflow surely sends one method, or other code sends
+    or may send one, the text doesn't name those in `maySend`.
+  - The JSON of `alsem digest` has `detail.possible: "true"` (schema 5.5.0; with `--schema 4`, `3` or `2` it is
+    4.6.0, 3.9.0 or 2.8.0), the file of `alsem fingerprint` `extra.possible: true`, and `d47-io-unsafe-txn` and
+    `d51-retry-side-effect-duplication` say "a possible HTTP Post". The text of `alsem digest`, `alsem explain` and
+    `alsem impact` don't show it, nor does `d48`.
+- Known limits: the mark is only about the procedure that makes the call. al-sem doesn't look at the conditions in its
+  callers yet, nor at the method they pass (ENG-1303). A routine that calls `Pass(Url, Verb::Get)` is reported for every
+  method in `Pass`, as "may send". With `if Kind = 1 then Hand()`, or an arm of a `case` that calls `Hand`, the one call
+  in `Hand` counts as certain for the caller too.
+- For `Client.Send` the reported method is `Send`: al-sem doesn't read the method set in the request, so a rule on `Post`
+  doesn't see such a request (ENG-1292).
+- `alsem digest` and `alsem explain` left such a farther call out too when its URL was another one. They list it
+  now if it stands in your own code, so the number of HTTP places in `explain` and of effects in `digest` can go up. A
+  farther call with the same method and another URL is listed when it is certain and the nearer one only possible;
+  otherwise it can still be missing there.
+- `alsem analyze` with the detector `d47-io-unsafe-txn` (off by default) can report more: it now sees a `Post` before a
+  `Commit()` that a nearer `Get` hid.
+- The file that `alsem fingerprint` writes can hold more inherited HTTP entries for a routine: one per method, and per how
+  much of the URL is known. The ids and hashes of your routines don't change by it, and `alsem diff` reports nothing for
+  such an added entry, so a file you kept can still be compared. `alsem diff` only compares whether a
+  routine sends HTTP at all: it reports neither a changed method, nor a changed URL, nor a changed "possible" mark.
 
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 

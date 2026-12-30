@@ -299,6 +299,7 @@ pub const NON_REFERENCE_FIELDS: &[(&str, &[&str])] = &[
             "eventClass",
             "includeSender",
             "method",
+            "possible",
             "scope",
             "kind",
             "value",

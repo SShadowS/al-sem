@@ -922,6 +922,16 @@ enum PolicyCommands {
     /// Check an AL workspace against a policy (bundled default, auto-detected, or --policy).
     /// Exits 0 also when a rule is violated or could not be judged: read the output.
     /// Its list "Not judged" leaves out what `onUnknown: fail-closed` reports as a finding.
+    /// A finding for a rule on an HTTP method is "possible" when alsem couldn't prove that the
+    /// procedure with the call sends with that method on every run that isn't stopped by an error or by
+    /// the `Quit`, `Skip` or `Break` of a running report or XMLport. That doesn't mean it is unlikely,
+    /// and it counts as a match. Not counted is a run that sends nothing because of a test for an empty
+    /// text or for a setup record, because a list has no entry, or in another build. A condition in a
+    /// caller isn't looked at. When only a configured workflow reaches the rule's methods, the finding
+    /// is sure if the workflow surely sends one of them. When other code may send one of the rule's
+    /// methods, but surely sends none, the finding is "possible", and also names a workflow that surely
+    /// sends one. For `Client.Send` the method is `Send`: alsem doesn't read the method set in the
+    /// request.
     Check(PolicyCheckCli),
     /// Explain a single policy rule (rule summary + normalized AST).
     Explain(PolicyExplainCli),
