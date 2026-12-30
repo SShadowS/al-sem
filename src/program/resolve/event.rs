@@ -271,7 +271,8 @@ fn name_arg_text(ir: &Ir, id: ExprId) -> Option<String> {
 /// - `QualifiedEnum { value, .. }`              — already unquoted by `ident_text`
 fn resolve_publisher_name(ir: &Ir, id: ExprId) -> Option<String> {
     match &ir.expr(id).kind {
-        ExprKind::DatabaseReference(t) => {
+        // The written namespace is not compared yet (ENG-1206, ENG-1209).
+        ExprKind::DatabaseReference(t, _) => {
             let name_part = match t.split_once("::") {
                 Some((_, n)) => n,
                 None => t.as_str(),

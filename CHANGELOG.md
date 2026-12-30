@@ -75,8 +75,8 @@ exit code 2 (ENG-268). A build that reads the violations of `policy check` can f
 |---|---|---|
 | `analyze` / with `--with-evidence` | 1.0.0 / 2.0.0 | **3.0.0 / 3.1.0** |
 | `prove` / with a filter | 2.11.0 / 2.12.0 | 2.34.0 / 2.35.0 |
-| `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.2.0 (4.3.0, 3.16.0) |
-| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.3.0 (4.4.0, 3.7.0, 2.6.0) |
+| `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.3.0 (4.4.0, 3.17.0) |
+| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.4.0 (4.5.0, 3.8.0, 2.7.0) |
 | `explain` | `al-sem.explain/4` | `al-sem.explain/5` |
 | `fingerprint --routine` | 2.0.0 | 2.1.0 |
 | snapshot file (`payload.snapshotSchemaVersion`) | 5 | 6 (5 is still read) |
@@ -244,8 +244,10 @@ line says so where it was not asked, or where it answered right.
   procedure a stored one. 3.1.0 does the same (ENG-1244).
 - When an `#if` stands inside the declaration of a table field, al-sem can lose the field's name. A condition such as
   `if Post then` on a page with its own procedure `Post` then counts as a call of the procedure in every build (ENG-1188).
-- On a page with `SourceTableTemporary = true`, `Rec.Fill()` or `Fill()` calls a method of the source table that writes
-  its own record. `prove` says `yes`, though only the temporary copy is written. 3.1.0 does the same (ENG-848).
+- On a page with `SourceTableTemporary = true`, `Fill()` without `Rec.` calls a method of the source table that writes
+  its own record. `prove` says `yes`, though only the temporary copy is written. So it does for `Rec.Fill()` in a
+  procedure that has its `var` section and its `begin` in the arms of an `#if`, or a parameter or return value in only
+  one arm. 3.1.0 does the same (ENG-1306).
 - `callers-may-run-noninteractive` can say `yes` for code that no session without a user reaches, when the check goes
   through a Boolean variable (`Gui := GuiAllowed();`) or a procedure of your own, is written as `case GuiAllowed() of`,
   `System.GuiAllowed()` or `"GuiAllowed"`, or stands in every branch of an `#if` before the call. So it can when the
@@ -277,9 +279,15 @@ line says so where it was not asked, or where it answered right.
 
 **A wrong `no` that 3.1.0 gives too:**
 
-- On a page with `SourceTableTemporary = true`, a procedure has its `var` section and its `begin` in the arms of an
-  `#if`, and declares its own stored `Rec` there. `prove` takes `Rec.Insert()` in it for a write to the page's temporary
-  record and says `no` (ENG-848).
+- A procedure has its `var` section and its `begin` in the arms of an `#if`, and declares a record there with the name
+  of a global, or of the page's `Rec`, on another table. al-sem doesn't read that declaration, so `prove` says `no` for
+  the table that is written. For the other one it can say a wrong `yes` (ENG-1295).
+- A table's or a page's procedure declares `Rec` or `xRec` inside an `#if`, so in some builds only, as a temporary
+  record or one of another table. In the other builds the name means the object's own record, but `prove` takes it for
+  the declared one everywhere and says `no` for the object's table (ENG-1307).
+- In a table or on a page a variable, parameter or return value `xRec` is no record but a `RecordRef`. `prove` takes it
+  for the object's own record before the change, so it can say `no` for the table that `xRec.Insert()` writes
+  (ENG-1307).
 - A table field with `Access = Protected` or `Local` has the name of a record method, such as `Insert`, and code that
   can't see the field writes `if C.Insert then;` without parentheses. That inserts, but `prove` takes it for the field
   and says `no` (ENG-1278).
@@ -323,6 +331,36 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Changed (ENG-1302: an object named with its namespace is the one of that namespace)
+
+- `Codeunit::Mill.Crane`, `Page::Mill.Board`, `Database::Mill.Crate` and `part(Sub; Mill.Board)` are now read with their
+  namespace. The name stands for a loaded object only when that object is surely in the namespace. Before, with 3.1.0,
+  such a name fitted no object at all, so a run of our own object was not known; now `alsem` follows it.
+- Where the object of that namespace isn't loaded, or its namespace differs between builds, the run, the part, the
+  background start or the opened table is not known, also when an object of another namespace has the same last name.
+  The reason names such a run in full, `Codeunit.Run(Mill.Crane)`; 3.1.0 wrote `Codeunit.Run(<dynamic>)`. The same holds
+  while a dependency isn't loaded, or one of a dependency's own, unless the object is your own app's, isn't `Moved`, and every
+  build has it under that name: the missing app may have the one that is meant. Load all packages to get these answers.
+- `alsem query touches --field` reads the `SubPageLink` of such a part with the page of its namespace. Where that page
+  isn't loaded or isn't surely the one meant, the link is a candidate (`linked-page-not-resolved`,
+  `namespace-not-decided`) instead of a reference to a field of another page's table, as in 3.1.0.
+- A check on the table a `RecordRef` or a `Variant` holds (`if R.Number <> Database::Mill.Crate then exit;`) compares
+  whole names when both have a namespace: two different ones are two tables. Two equal ones may still be two tables,
+  since two apps that don't know each other may each have a `Mill.Crate`. With a namespace on one side only, it may be
+  the same table or another. In both cases `prove` counts the code on either side of the check as code that may run. In
+  3.1.0 a record declared with its namespace and a check written without one were two different tables.
+- A table's number that is handed on as a value and written with its namespace is no longer told apart from others.
+  Known limit: `prove` can then say `yes` for code that a check on the number skips, as in 3.1.0 (ENG-1288).
+- Known limit: a setup of the global triggers that names a table with its namespace is still read by the last name alone,
+  so it turns them on for our own `Crate` too (ENG-1288). Where the table that a
+  `RecordRef` is opened with isn't known, a write on it may run them if a setup turns them on for a table with that last
+  name.
+- Known limit: a variable declared with a namespace, such as `C: Codeunit Mill.Crane` or `P: Page Mill.Board`, is still
+  read by its last name alone, as in 3.1.0: where Mill's isn't loaded and you have an object of that name, `prove` can
+  say `no` from yours (ENG-1301). `Codeunit.Run(Codeunit::Mill.Crane)` does not.
+- Known limit: the publisher in an `[EventSubscriber]` attribute is still read by its last name alone, as in 3.1.0, so a
+  subscriber of `Database::Mill.Crate` counts for our own `Crate` too (ENG-1206, ENG-1209).
+
 ### Changed (ENG-1237: grammar tree-sitter-al `main` at `8abd83e3`, package still v5.4.0)
 
 - The grammar now parses an object whose header has only a part in `#if`: the name, the number and the name, `extends`
@@ -363,6 +401,31 @@ line says so where it was not asked, or where it answered right.
   branch that some build has. Before, al-sem took them from the first, so `prove` could say `yes` for a name or a
   base that no build has. This holds for a header that stands in `#if` as a whole, too.
 - `PACK_SCHEMA` goes from 42 to 45 (44 is this change, 45 ENG-1243), the IR cache's format to 19 and `impact`'s base cache to 14.
+
+### Fixed (ENG-848: a table's procedure on the temporary record of a page)
+
+- A page with `SourceTableTemporary = true` calls a procedure of its table on its own record (`Rec.Fill()`), and `Fill`
+  writes that record. Only the temporary copy changes, but `prove` said that the page writes the table. It says `no`
+  now, also in an extension of the page, and `digest`, `explain`, `impact` and `query effects` no longer count that
+  write. d1 no longer reports a loop over such a call. 3.1.0 said `yes` too.
+- What `Fill` writes elsewhere still counts: through a parameter without `var` (that is a stored copy, also of a
+  temporary record), through a stored record of its own, in the table's `OnInsert`, or in a subscriber to its events. So
+  does a write on a page that is temporary in only some builds.
+- When a procedure or trigger has its `var` section and its `begin` in the arms of an `#if`, an `#if` inside another one
+  in its `var` section, or a parameter or return value in only one arm, al-sem doesn't read every declaration, so `Rec`
+  may be a stored record of its own. `prove` took `Rec` for the temporary record all the same and said `no` for
+  `Rec.Insert()`; now it is `unknown`. This holds in a page with `SourceTableTemporary = true`, in a table's code that
+  runs on a temporary record, and in a report or XMLport for a data item or table element with `UseTemporary = true`, by
+  its own name. 3.1.0 said `no` too.
+- The same for a `Rec` that the trigger of such a data item declares itself. Here 3.1.0 said a right `yes` where this
+  version said `no` until now.
+- It is `unknown` now, too, whether such a `Rec.Insert()` on a page runs a subscriber that starts with
+  `if Rec.IsTemporary() then exit;`. `prove` left the subscriber out and said `no` for what it writes. So did 3.1.0.
+- In such code of a table, a temporary page or a temporary data item a right `no` for `Insert()` without `Rec.`, or for
+  the page's own save, becomes `unknown` too. So does a right `no` where the hidden `Rec` is itself a temporary record,
+  and a right `yes` in such code of a table that runs on a stored record.
+- `Fill()` without `Rec.` is not changed (see the known limits).
+- `impact`'s base cache is rebuilt once.
 
 ### Fixed (ENG-1155, ENG-1156, ENG-1227: code that leaves at once for a temporary record)
 
@@ -6716,8 +6779,8 @@ verdict, exit code, skip or pass record depends on it.
   (`a_split_attribute_reads_a_verbatim_argument_in_its_place`).
 - **`Database::KA.T`, `Codeunit::KA.X` (#48, #50):** a namespace-qualified name after an
   object-type prefix is now one reference (was `Database::KA` with a member `T`). Its IR text keeps
-  the last segment as written (`Database::T`, `Database::"T"`), since objects carry no namespace
-  and every reader splits the text at `::`.
+  the last segment as written (`Database::T`, `Database::"T"`), since every reader splits the text
+  at `::`; the namespace stands beside it (ENG-1302).
 - **`part(Sub; KA.P)`, `part(Sub; 50162)` (#49, #51):** a part's source page may be qualified or
   a number (both were an ERROR; the number swallowed the next object). The page control's target
   is the last segment of a qualified name, and a number stays a number (`ObjectRef::Id`).

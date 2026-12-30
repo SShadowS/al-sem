@@ -72,7 +72,7 @@ use crate::program::resolve::receiver::{
 use crate::program::resolve::resolver::{
     SureArg, emit_event_flow_edges, possible_own_procedures, record_catalog_route,
     resolve_bare_with_args, resolve_implicit_trigger, resolve_member_with_args, resolve_object_run,
-    table_procedure_routes,
+    surely_in_namespace, table_procedure_routes,
 };
 use crate::snapshot::{
     AppId, AppSetSnapshot, AppUnit, DependencySource, ParsedFile, ParsedUnit, SnapshotBuilder,
@@ -2318,7 +2318,7 @@ fn record_arg_facts(
                 | ExprKind::Unary { .. }
                 | ExprKind::Binary { .. }
                 | ExprKind::RangeExpr { .. }
-                | ExprKind::DatabaseReference(_)
+                | ExprKind::DatabaseReference(..)
                 | ExprKind::QualifiedEnum { .. } => Some(false),
                 _ => None,
             };
@@ -2557,7 +2557,7 @@ fn sure_arg_types(
                 ExprKind::Literal(_)
                 | ExprKind::Unary { .. }
                 | ExprKind::Binary { .. }
-                | ExprKind::DatabaseReference(_) => SureArg::Value,
+                | ExprKind::DatabaseReference(..) => SureArg::Value,
                 // An element of an array.
                 ExprKind::Index { base, .. } => match name_of(*base).map(&sure_name) {
                     Some(SureArg::Declared) => SureArg::Declared,
@@ -2728,7 +2728,7 @@ fn builtin_dispatch_finding(
                 _ => unreachable!("guarded by the outer match arm"),
             };
             match static_database_reference_target(file, call_args) {
-                Some((target, _target_is_name)) => Some(BuiltinDispatchFinding::Flagged {
+                Some((target, _, _)) => Some(BuiltinDispatchFinding::Flagged {
                     object: format!("{kind_str}::{}", target.fold_identifier()),
                     method: method_lc.to_string(),
                 }),
@@ -2762,7 +2762,16 @@ fn recordref_constant_table<'g>(
     let mut table: Option<ObjectNodeId> = None;
     for b in local_recordref_bindings(file, routine, receiver_text)? {
         let t = match b {
-            Binding::Table { reference, is_name } => {
+            Binding::Table {
+                reference,
+                is_name,
+                namespace,
+            } => {
+                if namespace.is_some_and(|n| {
+                    !surely_in_namespace(caller_app, ObjectKind::Table, &reference, &n, graph)
+                }) {
+                    return None;
+                }
                 crate::program::resolve::resolver::object_run_target(
                     caller_app,
                     ObjectKind::Table,
@@ -3666,6 +3675,7 @@ fn resolve_call_site_obligation(
             object_kind,
             target_ref,
             target_is_name,
+            target_namespace,
             ..
         } => {
             // A keyword run starts its object (`extract::classify_call` made
@@ -3681,6 +3691,16 @@ fn resolve_call_site_obligation(
                 "Query" => Some(ObjectKind::Query),
                 _ => None,
             };
+            // ENG-1302: a target that isn't surely in the namespace written before it is not
+            // known, as a run-time one. The one place that decides it for a keyword run.
+            let named = match (target_ref, target_namespace, okind_opt) {
+                (Some(t), Some(n), Some(kind)) => {
+                    surely_in_namespace(caller_app, kind, t, n, graph)
+                }
+                (_, Some(_), None) => false,
+                _ => true,
+            };
+            let target_ref = if named { target_ref } else { &None };
             // `Page.Run(0, Rec)` / `Page.RunModal(0, Rec)`: the lookup page of
             // `Rec`'s table, when that is a workspace table.
             let lookup = (okind_opt == Some(ObjectKind::Page) && target_ref.is_none())
@@ -5119,7 +5139,7 @@ pub(crate) fn resolve_file_obligations(
                         }
                         _ => None,
                     })
-                    .map(|s| background::start_targets(s, &pf.file, &site.args));
+                    .map(|s| start_targets_from(s, &pf.file, &site.args, caller_app, graph));
                 if let Some((_, dynamic)) = &bg_start {
                     let any_codeunit = OpenBound::Run {
                         kind: Some(ObjectKind::Codeunit),
@@ -5674,7 +5694,7 @@ fn undecided_site(
         });
     }
     if let Some(s) = starter {
-        let (targets, _) = background::start_targets(s, file, args);
+        let (targets, _) = start_targets_from(s, file, args, caller_app, graph);
         let (_, _, started) = background_routes(&targets, caller_app, graph, index, surface);
         candidates.extend(
             started
@@ -5698,6 +5718,19 @@ fn undecided_site(
     let rare = facts.rare_mut();
     rare.open = open;
     rare.candidates = candidates;
+}
+
+/// [`background::start_targets`] of a start in code of `caller_app`.
+fn start_targets_from(
+    s: &background::Starter,
+    file: &al_syntax::ir::AlFile,
+    args: &[al_syntax::ir::ExprId],
+    caller_app: AppRef,
+    graph: &dyn GraphReads,
+) -> (Vec<(background::StartTarget, bool)>, bool) {
+    background::start_targets(s, file, args, &|name, namespace| {
+        surely_in_namespace(caller_app, ObjectKind::Codeunit, name, namespace, graph)
+    })
 }
 
 /// The routes of a background start's edge (F3): each literal codeunit's run
@@ -5899,6 +5932,7 @@ fn receiver_fact(
                     &ObjectRef::Name {
                         raw: name_lc.to_string(),
                         normalized_lc: name_lc.to_string(),
+                        namespace: None,
                     },
                 ) {
                     ObjectRefResolution::Unique(id) => id,

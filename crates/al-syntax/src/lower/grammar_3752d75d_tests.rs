@@ -71,7 +71,7 @@ fn a_split_attribute_reads_the_first_arm() {
     assert!(s.conditional);
     assert_eq!(s.args.len(), 6, "the arm's two and the shared tail's four");
     assert!(
-        matches!(&af.ir.expr(s.args[1]).kind, ExprKind::DatabaseReference(t) if t == "Codeunit::\"A\""),
+        matches!(&af.ir.expr(s.args[1]).kind, ExprKind::DatabaseReference(t, None) if t == "Codeunit::\"A\""),
         "the #if arm's publisher"
     );
     assert_eq!(text_literal(&af, s.args[2]), "'OnA'");
@@ -94,44 +94,47 @@ fn a_split_attribute_keeps_the_shared_arguments_first() {
     let s = &routine(&af, "Sub").attributes_parsed[0];
     assert_eq!(s.args.len(), 6);
     assert!(
-        matches!(&af.ir.expr(s.args[1]).kind, ExprKind::DatabaseReference(t) if t == "Database::\"T\"")
+        matches!(&af.ir.expr(s.args[1]).kind, ExprKind::DatabaseReference(t, None) if t == "Database::\"T\"")
     );
     assert_eq!(text_literal(&af, s.args[2]), "'OnAfterInsertEvent'");
 }
 
 /// A namespace-qualified name after an object-type prefix is one reference whose
-/// text keeps the last segment as written (objects carry no namespace), so every
-/// reader that splits at `::` reads the object's own name.
+/// text keeps the last segment as written, so every reader that splits at `::` reads
+/// the object's own name; the segments before it are kept as its namespace.
 ///
 /// DISCRIMINATION: `database_reference_text` returning the node's whole text ->
 /// `Database::KA.T`, `Database::"A"."B"."T"`, `Codeunit::KA.X`.
 #[test]
-fn a_qualified_database_reference_reads_its_last_segment() {
+fn a_qualified_database_reference_reads_its_last_segment_and_namespace() {
     let af = parse(
-        "codeunit 50102 U\n{\n    procedure G()\n    var\n        N: Integer;\n    begin\n        N := Database::KA.T;\n        N := Database::\"A\".\"B\".\"T\";\n        Codeunit.Run(Codeunit::KA.X);\n        N := Database::Customer;\n    end;\n}\n",
+        "codeunit 50102 U\n{\n    procedure G()\n    var\n        N: Integer;\n    begin\n        N := Database::KA.T;\n        N := Database::\"A\".\"B\".\"T\";\n        Codeunit.Run(Codeunit::KA.X);\n        N := Database::Customer;\n        N := Database::KA.\n#pragma warning disable\nKB.T;\n    end;\n}\n",
     );
     assert_eq!(af.parse_status, ParseStatus::Clean);
-    let refs: Vec<String> = af
+    let refs: Vec<(&str, Option<&str>)> = af
         .ir
         .iter_exprs()
         .filter_map(|e| match &e.kind {
-            ExprKind::DatabaseReference(t) => Some(t.clone()),
+            ExprKind::DatabaseReference(t, n) => {
+                Some((t.as_str(), n.as_ref().map(|n| n.0.as_str())))
+            }
             _ => None,
         })
         .collect();
     assert_eq!(
         refs,
         vec![
-            "Database::T".to_string(),
-            "Database::\"T\"".to_string(),
-            "Codeunit::X".to_string(),
-            "Database::Customer".to_string(),
+            ("Database::T", Some("KA")),
+            ("Database::\"T\"", Some("A.B")),
+            ("Codeunit::X", Some("KA")),
+            ("Database::Customer", None),
+            ("Database::T", Some("KA.KB")),
         ]
     );
 }
 
 /// A part's source page namespace-qualified (#49) names the page by its last
-/// segment; by number (#51) it stays the number. The table after the page is no
+/// segment and keeps the namespace; by number (#51) it stays the number. The table after the page is no
 /// longer swallowed.
 ///
 /// DISCRIMINATION: `collect_page_controls` reading the source with `ident_text`
@@ -142,12 +145,12 @@ fn a_qualified_or_numeric_part_source_names_its_page() {
         "page 50163 \"P Host\"\n{\n    layout\n    {\n        area(Content)\n        {\n            part(Sub; KA.P) { }\n            part(\"Sub 2\"; 50162) { }\n        }\n    }\n}\n\ntable 50164 \"T Next\"\n{\n    fields { field(1; Id; Code[10]) { } }\n}\n",
     );
     assert_eq!(af.parse_status, ParseStatus::Clean);
-    let targets: Vec<&str> = af.objects[0]
+    let targets: Vec<(&str, Option<&str>)> = af.objects[0]
         .page_controls
         .iter()
-        .map(|c| c.target.as_str())
+        .map(|c| (c.target.as_str(), c.target_namespace.as_deref()))
         .collect();
-    assert_eq!(targets, vec!["P", "50162"]);
+    assert_eq!(targets, vec![("P", Some("KA")), ("50162", None)]);
     assert_eq!(af.objects.len(), 2, "the table after the page");
 }
 

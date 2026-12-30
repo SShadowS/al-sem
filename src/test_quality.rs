@@ -409,7 +409,7 @@ fn literal_expected(ir: &Ir, mut e: ExprId) -> bool {
         e = inner;
     }
     match &ir.expr(e).kind {
-        ExprKind::Literal(_) | ExprKind::QualifiedEnum { .. } | ExprKind::DatabaseReference(_) => {
+        ExprKind::Literal(_) | ExprKind::QualifiedEnum { .. } | ExprKind::DatabaseReference(..) => {
             true
         }
         ExprKind::Unknown => is_unmodelled_literal(ir, e),

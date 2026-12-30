@@ -20,8 +20,10 @@ use crate::program::model::calls::CallTarget;
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::global_triggers::{DbOp, GlobalTriggers, OpVerdict, Verdict};
 use crate::program::model::platform_natives::SYSTEM_APP;
+use crate::program::model::record_types::op_variable_lc;
 use crate::program::model::table_events::{TableEventInventory, TableRef};
 use crate::program::model::workspace::{Model, ModelRecordOperation, ModelRoutine};
+use crate::program::recordref_table::Binding;
 use al_syntax::IdentifierFoldExt as _;
 
 /// A write in a root's cone that code may run on a record not known to be temporary, by its place in
@@ -260,7 +262,23 @@ fn runs_only_in_setup(model: &Model, root: &str) -> bool {
     in_setup
 }
 
-/// The blocker kind of a write whose global trigger certainly runs and is not followed.
+/// The last names, folded, of the tables that the RecordRef of `op` is opened with (ENG-1302: such a
+/// name may be another table's, and the write then has none).
+fn opened_names(r: &ModelRoutine, op: &ModelRecordOperation) -> Vec<String> {
+    let vars = &r.variables;
+    let var = op_variable_lc(vars.own(), vars.globals(), &op.record_variable_name);
+    (r.recordref_bindings.iter())
+        .filter(|(v, _)| *v == var)
+        .flat_map(|(_, bindings)| bindings)
+        .filter_map(|b| match b {
+            Binding::Table { reference, .. } => Some(reference.fold_identifier()),
+            Binding::GetTable(_) => None,
+        })
+        .collect()
+}
+
+/// The blocker kind of a write whose global trigger is not followed and certainly runs, at least where
+/// the write is on the table it names.
 pub(crate) const NOT_FOLLOWED: &str = "global-trigger-not-followed";
 
 /// Why a `no` of `root` that rests on `writes` is none: a global trigger that is on whatever the data
@@ -276,31 +294,51 @@ pub(crate) fn blockers(
     let triggers = GlobalTriggers::new(inv);
     let in_setup = std::cell::OnceCell::new();
     let place = |a: &PAnchor| (a.source_unit_id.to_string(), a.start_line, a.start_column);
+    let tables = std::cell::OnceCell::new();
     // `None`: a table not known, whose trigger runs for certain only where it does for any table.
-    let mut out: BTreeMap<(Option<&TableRef>, DbOp), &PAnchor> = BTreeMap::new();
+    // The last: a table that the write may be on.
+    let mut out: BTreeMap<(Option<&TableRef>, DbOp, bool), &PAnchor> = BTreeMap::new();
     for w in writes {
-        let (_, op) = w.at(model);
+        let (r, op) = w.at(model);
         let Some(kind) = trigger_of(op) else { continue };
+        let on = |t: Option<&TableRef>| {
+            let verdict = t.map_or_else(|| triggers.any_table(kind), |t| triggers.verdict(t, kind));
+            verdict.verdict == Verdict::On
+                || t.is_some_and(|t| always_logged(t, inv))
+                    && !in_setup.get_or_init(|| runs_only_in_setup(model, root))
+        };
         let t = op.table_id.as_deref().and_then(|t| triggers.table(t));
-        let verdict = t.map_or_else(|| triggers.any_table(kind), |t| triggers.verdict(t, kind));
-        let on = verdict.verdict == Verdict::On
-            || t.is_some_and(|t| always_logged(t, inv))
-                && !in_setup.get_or_init(|| runs_only_in_setup(model, root));
-        if on {
-            let at = out.entry((t, kind)).or_insert(&op.source_anchor);
+        let mut runs: Vec<_> = on(t).then_some((t, kind, false)).into_iter().collect();
+        if t.is_none() && runs.is_empty() {
+            let opened = opened_names(r, op);
+            let tables: &Vec<TableRef> = tables.get_or_init(|| triggers.tables_named_or_declared());
+            // A table of two names in two builds is one `TableRef`, under one of them.
+            let by_name: Vec<&TableRef> = (model.workspace.tables.iter())
+                .filter(|t| !opened.is_empty() && opened.contains(&t.name.fold_identifier()))
+                .filter_map(|t| triggers.table(&t.id))
+                .collect();
+            runs = (tables.iter())
+                .filter(|t| opened.contains(&t.name.fold_identifier()) || by_name.contains(t))
+                .filter(|t| on(Some(t)))
+                .map(|t| (Some(t), kind, true))
+                .collect();
+        }
+        for key in runs {
+            let at = out.entry(key).or_insert(&op.source_anchor);
             if place(&op.source_anchor) < place(at) {
                 *at = &op.source_anchor;
             }
         }
     }
     out.into_iter()
-        .map(|((table, op), at)| ProveBlocker {
+        .map(|((table, op, maybe), at)| ProveBlocker {
             kind: NOT_FOLLOWED,
             detail: format!(
-                "every {} on {} runs a global trigger in a normal session, unless the record is \
+                "every {} on {} {} a global trigger in a normal session, unless the record is \
                  temporary; {}",
                 op.word(),
                 table.map_or("any table", |t| &t.name),
+                if maybe { "may run" } else { "runs" },
                 g.who()
             ),
             anchor: Some(BlockerAnchor {

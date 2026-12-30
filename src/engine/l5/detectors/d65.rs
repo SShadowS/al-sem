@@ -213,14 +213,9 @@ impl TableKey {
             return self.or_unsure;
         };
         let name = ident(written);
-        // A name after a namespace ends at its first space: `Record My.Room."Sealed Cask"` gives `My.Room."Sealed`.
-        let after_namespace = || {
-            let part = last_part(written);
-            let cut = part.strip_prefix('"').filter(|p| !p.ends_with('"'));
-            ident(part) == self.name
-                || cut.is_some_and(|p| self.name.starts_with(&p.fold_identifier()))
-        };
-        name == self.name || Some(name) == self.number || self.or_unsure && after_namespace()
+        name == self.name
+            || Some(name) == self.number
+            || self.or_unsure && ident(last_part(written)) == self.name
     }
 }
 

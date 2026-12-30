@@ -147,7 +147,7 @@ fn holder_of(
 /// routine's scope (`own`, `globals`: `RoutineVariables`' lists): the variable's own folded name,
 /// or `""` (no variable's name) for a global a local hides, whose name is the local's, or a text
 /// that names no variable but a plain name.
-fn op_variable_lc(
+pub(crate) fn op_variable_lc(
     own: &[crate::program::model::workspace::ModelVariable],
     globals: &[crate::program::model::workspace::ModelVariable],
     raw: &str,
@@ -326,6 +326,29 @@ pub fn resolve_routine_record_types(
     symbols: &SymbolTable,
     shadowed: &crate::program::model::recref_alias::ShadowedBuiltins,
 ) {
+    // A PageExtension's `Rec` is its BASE page's (#302 CR1): read the base page's
+    // flag, within the extension's app's closure (ENG-194, sol r2): known only
+    // when every `#if` alternative of the one page agrees
+    // (`SymbolTable::base_page_temporary`, Fable r4).
+    let page_temp = |o: &ModelObject| match o.object_type.as_str() {
+        "PageExtension" => symbols.base_page_temporary(o),
+        _ => o.source_table_temporary,
+    };
+    let temporary = object.and_then(page_temp);
+    // ENG-848: the workspace builder marks a page's row where the routine may declare its own `Rec`. That says
+    // something on a surely temporary page only; elsewhere the row is a stored record's again, before the
+    // operations below copy its state.
+    let on_page =
+        object.is_some_and(|o| matches!(o.object_type.as_str(), "Page" | "PageExtension"));
+    if on_page && temporary != Some(true) {
+        for variable in routine.record_variables.iter_mut() {
+            if variable.is_implicit_rec && variable.temp_state.kind == "unknown" {
+                std::sync::Arc::make_mut(variable).temp_state =
+                    crate::program::body::scope::ts_known(false);
+            }
+        }
+    }
+
     // --- pass 1: resolve declared record variables ---------------------------
     // name (lowercased) -> index into record_variables, for matching ops below.
     use std::collections::HashMap;
@@ -527,8 +550,15 @@ pub fn resolve_routine_record_types(
             let mut ok = true;
             for b in bindings {
                 let t = match b {
-                    crate::program::recordref_table::Binding::Table { reference, .. } => {
-                        resolve_table_ref_to_id(symbols, &app, reference)
+                    crate::program::recordref_table::Binding::Table {
+                        reference,
+                        namespace,
+                        ..
+                    } => {
+                        let id = resolve_table_ref_to_id(symbols, &app, reference);
+                        let found = id.and_then(|id| symbols.table_by_id(&id));
+                        (symbols.in_written_namespace(&app, found, namespace.as_deref()))
+                            .map(|t| t.id.clone())
                     }
                     crate::program::recordref_table::Binding::GetTable(v) => routine
                         .record_variables
@@ -952,19 +982,15 @@ pub fn resolve_routine_record_types(
     // table-level override so both can apply independently; they compose without
     // interference (both only upgrade → Known(true), never downgrade).
     //
-    // A PageExtension's `Rec` is its BASE page's (#302 CR1): read the base page's
-    // flag, within the extension's app's closure (ENG-194, sol r2): known only
-    // when every `#if` alternative of the one page agrees
-    // (`SymbolTable::base_page_temporary`, Fable r4).
-    let page_temp = |o: &ModelObject| match o.object_type.as_str() {
-        "PageExtension" => symbols.base_page_temporary(o),
-        _ => o.source_table_temporary,
-    };
-    let temporary = object.and_then(page_temp);
     // ENG-1201: the base's name doesn't say which page this `Rec` is on, so it may be temporary. A state
     // proven temporary above stays.
-    let unsure =
-        object.is_some_and(|o| o.object_type == "PageExtension" && symbols.base_name(o).is_none());
+    // ENG-848: nor is it known whether `Rec` is the page's where the routine may declare its own (the workspace
+    // builder marks the row). A global can't have the name, also not a protected one of the base page.
+    let hidden = (routine.record_variables.iter())
+        .any(|v| v.is_implicit_rec && v.temp_state.kind == "unknown");
+    let unsure = object
+        .is_some_and(|o| o.object_type == "PageExtension" && symbols.base_name(o).is_none())
+        || hidden && temporary == Some(true);
     if unsure || temporary == Some(true) {
         let known = crate::program::body::scope::ts_known(true);
         let state = if unsure {
@@ -1011,6 +1037,20 @@ pub fn resolve_routine_record_types(
         }
         // ...and so must a call argument that passes the implicit Rec/xRec.
         mark_implicit_rec_bindings(routine, &state);
+        // ENG-848: ...and the record that `Rec.Fill()` runs on, but not in a routine with a `with`, where `Rec` may be
+        // a field. A bare `Fill()` keeps its state: which procedure that runs can depend on the build. So does the
+        // call where `Rec` may be another record: `Rec.Fill()` has a stored record's state, `xRec.Fill()` none.
+        let sure = !unsure && !names_opaque;
+        for cs in routine.call_sites.iter_mut().filter(|_| sure) {
+            let on_it = matches!(&cs.callee, PCallee::Member { receiver, .. } if {
+                let name = receiver.trim();
+                implicit_names.contains(&name.fold_identifier())
+                    || (name.eq_fold_identifier("xrec") && !xrec_declared)
+            });
+            if on_it {
+                cs.receiver_temp_state = Some(known.clone());
+            }
+        }
     }
 
     // Last, so no temp pass above overrides it.

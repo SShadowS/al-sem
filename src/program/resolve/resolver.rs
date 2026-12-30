@@ -77,7 +77,7 @@ use phf::phf_set;
 use crate::program::abi_ingest::object_kind_from_abi_type;
 use crate::program::graph::ProgramGraph;
 use crate::program::node::{AppRef, ObjKey, ObjectNodeId, RoutineNodeId};
-use crate::program::node_extract::{Access, ObjectNode, RoutineNode};
+use crate::program::node_extract::{Access, ObjectNode, ObjectRef, RoutineNode, is_in_namespace};
 use crate::program::resolve::arg_dispatch::{
     ArgDispatchInfo, ParamDispatchInfo, candidate_param_infos, candidate_param_infos_abi,
     candidate_provably_cannot_take, interface_binds, pick_candidate_with,
@@ -95,7 +95,7 @@ use crate::program::resolve::index::{Extends, SubscriberIndex};
 use crate::program::resolve::member_catalog::{
     MemberCatalogKind, member_builtin, member_builtin_id,
 };
-use crate::program::resolve::reads::{GraphReads, IndexReads, SurfaceReads};
+use crate::program::resolve::reads::{GraphReads, IndexReads, SurfaceReads, surely_names};
 use crate::program::resolve::receiver::{
     ControlAddInSurface, FrameworkKind, ReceiverType, resolve_pageext_base_source_table,
     resolve_source_table_ref, resolve_tableext_base_table,
@@ -4644,10 +4644,10 @@ pub(crate) fn part_triggers_from(
     routes
 }
 
-/// The pages `page` (`node`) and its extensions show as a `part`, or why one isn't known: it names no
-/// page the declaring app sees, or (ENG-1201) only an extension whose base can't be told shows it, so
-/// no build surely has it on this page. Each with whether it only may be shown: one of several pages of
-/// the name, (ENG-869) one whose `Visible` an extension's `modify()` writes, or (ENG-1186) one of an
+/// The pages `page` (`node`) and its extensions show as a `part`, or why one isn't known: the name
+/// may be of a page that isn't loaded ([`named_objects`]), or (ENG-1201) only an extension whose base
+/// can't be told shows it, so no build surely has it on this page. Each with whether it only may be
+/// shown: one of several pages of the name, (ENG-869) one whose `Visible` an extension's `modify()` writes, or (ENG-1186) one of an
 /// extension that extends the page in some builds only.
 fn parts_shown(
     page: &ObjectNodeId,
@@ -4656,7 +4656,6 @@ fn parts_shown(
     index: &dyn IndexReads,
 ) -> Vec<(Result<ObjectNodeId, UnknownReason>, bool)> {
     use crate::program::node_extract::PageControlKind;
-    use crate::program::resolve::index::ObjectRefResolution;
 
     let mut declarers: Vec<(&ObjectNodeId, bool)> = vec![(page, false)];
     let name_lc = node.name.fold_identifier();
@@ -4691,22 +4690,50 @@ fn parts_shown(
                 continue;
             }
             let unsure = may_show || some_builds;
-            let from = declarer.clone();
-            match index.resolve_object_ref(graph, from.clone(), ObjectKind::Page, &c.target) {
-                ObjectRefResolution::Unique(part) => out.push((Ok(part), unsure)),
-                ObjectRefResolution::Ambiguous => out.extend(
-                    index
-                        .object_ref_candidates(graph, from, ObjectKind::Page, &c.target)
-                        .into_iter()
-                        .map(|p| (Ok(p), true)),
-                ),
-                ObjectRefResolution::OutOfClosure | ObjectRefResolution::Unresolved => {
-                    out.push((Err(UnknownReason::ObjectNotInGraph), unsure));
-                }
-            }
+            out.extend(
+                named_objects(declarer, ObjectKind::Page, &c.target, graph, index)
+                    .into_iter()
+                    .map(|(part, one_of)| (part, unsure || one_of)),
+            );
         }
     }
     out
+}
+
+/// Every object that `r`, written in `from`, may name, or why one isn't known; each with whether it is
+/// only one of several. ENG-1302: where no loaded object is surely in the written namespace, one that
+/// isn't loaded stands beside them. "Surely" is the test of [`surely_in_namespace`]: `is_in_namespace`
+/// and [`surely_names`].
+fn named_objects(
+    from: &ObjectNodeId,
+    kind: ObjectKind,
+    r: &ObjectRef,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<(Result<ObjectNodeId, UnknownReason>, bool)> {
+    use crate::program::resolve::index::ObjectRefResolution;
+
+    match index.resolve_object_ref(graph, from.clone(), kind, r) {
+        ObjectRefResolution::Unique(one) => vec![(Ok(one), false)],
+        ObjectRefResolution::Ambiguous => {
+            let loaded = index.object_ref_candidates(graph, from.clone(), kind, r);
+            let not_loaded = (r.namespace()).is_some_and(|written| {
+                !(loaded.iter().filter_map(|o| graph.object_first(o))).any(|o| {
+                    is_in_namespace(o.own_namespace(), written) == Some(true)
+                        && surely_names(from.app, o, graph)
+                })
+            });
+            (not_loaded
+                .then_some(Err(UnknownReason::BuildUnsure))
+                .into_iter())
+            .chain(loaded.into_iter().map(Ok))
+            .map(|o| (o, true))
+            .collect()
+        }
+        ObjectRefResolution::OutOfClosure | ObjectRefResolution::Unresolved => {
+            vec![(Err(UnknownReason::ObjectNotInGraph), false)]
+        }
+    }
 }
 
 /// ENG-869: `target` and every page a run of it shows for certain ([`parts_shown`]).
@@ -4755,6 +4782,22 @@ pub(crate) fn object_run_target<'g>(
             Err(_) => None,
         }
     }
+}
+
+/// ENG-1302: whether the object that `from` sees under `name` is surely in the namespace `written`
+/// before the name (`Codeunit::Harbour.Crane`) and surely the one meant ([`surely_names`]). Otherwise
+/// the name means an object that isn't loaded, or one of several: not known, never this one. For a
+/// place that follows one object or none; [`named_objects`] lists them all, by the same test.
+pub(crate) fn surely_in_namespace(
+    from: AppRef,
+    kind: ObjectKind,
+    name: &str,
+    written: &str,
+    graph: &dyn GraphReads,
+) -> bool {
+    graph.resolve_object(from, kind, name).is_some_and(|o| {
+        is_in_namespace(o.own_namespace(), written) == Some(true) && surely_names(from, o, graph)
+    })
 }
 
 /// The object an object-typed receiver (`PageVar.RunModal()`) names: the id

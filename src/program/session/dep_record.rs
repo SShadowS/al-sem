@@ -362,18 +362,30 @@ fn query_heap(q: &Query) -> usize {
         Query::ResolveObjectRef(
             _,
             _,
-            crate::program::resolve::reads::RefKey::Name { raw, normalized_lc },
+            crate::program::resolve::reads::RefKey::Name {
+                raw,
+                normalized_lc,
+                namespace,
+            },
         )
         | Query::ResolveObjectRefStrict(
             _,
             _,
-            crate::program::resolve::reads::RefKey::Name { raw, normalized_lc },
+            crate::program::resolve::reads::RefKey::Name {
+                raw,
+                normalized_lc,
+                namespace,
+            },
         )
         | Query::ObjectRefCandidates(
             _,
             _,
-            crate::program::resolve::reads::RefKey::Name { raw, normalized_lc },
-        ) => raw.len() + normalized_lc.len(),
+            crate::program::resolve::reads::RefKey::Name {
+                raw,
+                normalized_lc,
+                namespace,
+            },
+        ) => raw.len() + normalized_lc.len() + namespace.as_ref().map_or(0, String::len),
         Query::BindInterface(_, r) => iface_ref_heap(r),
         Query::ImplementersFor(b, r) | Query::UnmappedEnumImplementers(b, r) => {
             iface_ref_heap(r) + std::mem::size_of_val(b.ids())

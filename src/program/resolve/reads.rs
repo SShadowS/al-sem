@@ -61,7 +61,8 @@ use crate::program::resolve::index::{Extends, Extensions, ObjectRefResolution, R
 /// 7 (ENG-828): `object_ref_candidates` ([`Query::ObjectRefCandidates`]).
 /// 8 (ENG-1186): one [`Query::ExtensionsOf`], which says of each extension whether every build has it.
 /// 9 (ENG-1201): `object_extends` also answers "not known".
-pub const FACADE_VERSION: u32 = 9;
+/// 10 (ENG-1302): a reference also asks with its written namespace.
+pub const FACADE_VERSION: u32 = 10;
 
 /// A run of routines as resolution reads it: one candidate per routine. The
 /// declarations of a split subscriber (`program::split_decls`) are one routine
@@ -179,6 +180,23 @@ pub trait GraphReads {
     /// The raw graph: only for this module's implementations.
     #[doc(hidden)]
     fn raw(&self, token: Token) -> &ProgramGraph;
+}
+
+/// ENG-1302: whether a namespace and name that code of `from` writes surely mean `o`, a loaded object
+/// that has them, as far as an app that isn't loaded goes. Where one is missing, only an object of
+/// `from` itself does, and only one that every build has under this name and that isn't `Moved`: beside it
+/// the compiler refuses a second one of the name in an app it may name (AL0197). It passes over a
+/// dependency's `Internal` one, and in a build without ours the name is the other app's. Where none is
+/// missing, the loaded objects of the name decide.
+pub fn surely_names(from: AppRef, o: &ObjectNode, graph: &dyn GraphReads) -> bool {
+    let every_build_has_it = || {
+        let more = o.namespaces.as_deref();
+        // Copies in `#if` arms that differ in `ObsoleteState` are one node (`seen_in_some_builds`).
+        o.presence.is_empty()
+            && !o.obsolete_gone
+            && more.is_none_or(|n| n.other_names.is_empty() && !n.seen_in_some_builds)
+    };
+    (o.id.app == from && every_build_has_it()) || graph.closure_complete(from)
 }
 
 /// The [`ResolveIndex`] reads of call-site resolution: its accessors, one for
@@ -609,16 +627,25 @@ impl SurfaceReads for DeclSurface {
 /// with exactly the reference the resolution asked with).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RefKey {
-    Name { raw: String, normalized_lc: String },
+    Name {
+        raw: String,
+        normalized_lc: String,
+        namespace: Option<String>,
+    },
     Id(i64),
 }
 
 impl RefKey {
     fn of(r: &ObjectRef) -> Self {
         match r {
-            ObjectRef::Name { raw, normalized_lc } => RefKey::Name {
+            ObjectRef::Name {
+                raw,
+                normalized_lc,
+                namespace,
+            } => RefKey::Name {
                 raw: raw.clone(),
                 normalized_lc: normalized_lc.clone(),
+                namespace: namespace.clone(),
             },
             ObjectRef::Id(n) => RefKey::Id(*n),
         }
@@ -628,9 +655,14 @@ impl RefKey {
     #[must_use]
     pub fn to_ref(&self) -> ObjectRef {
         match self {
-            RefKey::Name { raw, normalized_lc } => ObjectRef::Name {
+            RefKey::Name {
+                raw,
+                normalized_lc,
+                namespace,
+            } => ObjectRef::Name {
                 raw: raw.clone(),
                 normalized_lc: normalized_lc.clone(),
+                namespace: namespace.clone(),
             },
             RefKey::Id(n) => ObjectRef::Id(*n),
         }

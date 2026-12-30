@@ -27,7 +27,9 @@ use al_syntax::ir::ObjectKind;
 
 use crate::program::graph::{InterfaceBinding, ProgramGraph};
 use crate::program::node::{AppRef, ObjectNodeId, RoutineNodeId, SharedStr};
-use crate::program::node_extract::{FieldNode, InterfaceRef, ObjectNode, ObjectRef};
+use crate::program::node_extract::{
+    FieldNode, InterfaceRef, ObjectNode, ObjectRef, is_in_namespace,
+};
 
 use crate::program::resolve::edge::Condition;
 use crate::program::resolve::event::{ParsedSubscriberArgs, PublisherKind, subscriber_arity_bound};
@@ -69,7 +71,8 @@ pub enum ObjectRefResolution {
     Unique(ObjectNodeId),
     /// More than one object in the closure matches and no AL shadowing rule
     /// (own-app-wins) picks a single winner — declared uniqueness could not be
-    /// proven from the data this index holds.
+    /// proven from the data this index holds. Also when the one match may stand in
+    /// another namespace than the written one.
     Ambiguous,
     /// The reference matches a declared object somewhere in the whole
     /// snapshot, but that object's app is not in `from`'s dependency closure
@@ -954,11 +957,9 @@ impl ResolveIndex {
     ///   informative decline than `Unresolved` (the reference is real, just
     ///   unreachable from here).
     ///
-    /// No namespace data exists on `ObjectNode` today, so a namespace-qualified
-    /// name is matched purely as literal text via `normalized_lc` (whatever the
-    /// caller wrote); when namespace data lands on the graph, a qualified and
-    /// an unqualified reference to the same object will naturally compare
-    /// unequal here without any change to this function.
+    /// A namespace written before the name ([`ObjectRef::namespace`]) also decides
+    /// (ENG-1302): an object of another namespace isn't meant, and one whose own
+    /// namespace isn't known makes the answer `Ambiguous`, even as the only match.
     pub fn resolve_object_ref(
         &self,
         graph: &ProgramGraph,
@@ -970,18 +971,19 @@ impl ResolveIndex {
         let Some(in_closure) = self.ref_candidates(graph, &from, kind, r) else {
             return ObjectRefResolution::Unresolved;
         };
-        match in_closure.len() {
-            0 => ObjectRefResolution::OutOfClosure,
-            1 => ObjectRefResolution::Unique(in_closure[0].clone()),
+        match in_closure.as_slice() {
+            [] => ObjectRefResolution::OutOfClosure,
+            [(one, true)] => ObjectRefResolution::Unique((*one).clone()),
             _ => ObjectRefResolution::Ambiguous,
         }
     }
 
     /// The objects [`Self::resolve_object_ref`] chose among: every candidate
     /// visible from `from` (after the own-app shadow for a number), in index
-    /// order. Two or more is that function's `Ambiguous`; empty is any of its
-    /// other declines. ENG-828: a page run follows each candidate of an
-    /// ambiguous part as a may-run route.
+    /// order. Two or more, or one that isn't sure to stand in the written
+    /// namespace, is that function's `Ambiguous`; empty is any of its other
+    /// declines. ENG-828: a page run follows each candidate of an ambiguous part
+    /// as a may-run route.
     pub fn object_ref_candidates(
         &self,
         graph: &ProgramGraph,
@@ -993,20 +995,24 @@ impl ResolveIndex {
         self.ref_candidates(graph, &from, kind, r)
             .unwrap_or_default()
             .into_iter()
-            .cloned()
+            .map(|(o, _)| o.clone())
             .collect()
     }
 
     /// The one candidate rule of [`Self::resolve_object_ref`] and
     /// [`Self::object_ref_candidates`]: `None` when no object anywhere matches,
-    /// else the matches in `from`'s closure.
+    /// else the matches in `from`'s closure, each with whether it surely fits what
+    /// is written. A written namespace leaves out the objects of every other one;
+    /// one whose own namespace isn't known stays, as a match that isn't sure, and
+    /// so does one in place of which an app that isn't loaded may be meant
+    /// ([`crate::program::resolve::reads::surely_names`]).
     fn ref_candidates<'s>(
         &'s self,
         graph: &ProgramGraph,
         from: &ObjectNodeId,
         kind: ObjectKind,
         r: &ObjectRef,
-    ) -> Option<Vec<&'s ObjectNodeId>> {
+    ) -> Option<Vec<(&'s ObjectNodeId, bool)>> {
         let candidates = match r {
             ObjectRef::Id(n) => self.objects_by_id.get(&(kind, *n)),
             ObjectRef::Name { normalized_lc, .. } => {
@@ -1026,13 +1032,27 @@ impl ResolveIndex {
         if matches!(r, ObjectRef::Id(_))
             && let Some(own) = candidates.iter().find(|oid| oid.app == from.app)
         {
-            return Some(vec![own]);
+            return Some(vec![(own, true)]);
         }
         let closure = graph.topology.closure(from.app);
+        // `None`: may fit.
+        let fits = |oid: &ObjectNodeId| match r.namespace() {
+            None => Some(true),
+            Some(written) => {
+                let o = graph.object(oid)?;
+                is_in_namespace(o.own_namespace(), written).filter(|there| {
+                    !there || crate::program::resolve::reads::surely_names(from.app, o, graph)
+                })
+            }
+        };
         Some(
             candidates
                 .iter()
                 .filter(|oid| closure.contains(&oid.app))
+                .filter_map(|oid| match fits(oid) {
+                    Some(false) => None,
+                    sure => Some((oid, sure.is_some())),
+                })
                 .collect(),
         )
     }
@@ -1734,6 +1754,7 @@ impl ResolveIndex {
                 Err(_) => ObjectRef::Name {
                     raw: extends.to_string(),
                     normalized_lc: extends.fold_identifier(),
+                    namespace: None,
                 },
             };
             match self.resolve_object_ref(graph, from.clone(), target.kind, &base) {
@@ -2457,6 +2478,7 @@ mod tests {
             ObjectRef::Name {
                 raw: "Nowhere".into(),
                 normalized_lc: "nowhere".into(),
+                namespace: None,
             },
         )];
         let kind_id = kind.id.clone();
@@ -2507,6 +2529,7 @@ mod tests {
         let name = |s: &str| ObjectRef::Name {
             raw: s.into(),
             normalized_lc: s.fold_identifier(),
+            namespace: None,
         };
         kind.enum_impls = vec![
             ("ibar".into(), name("Real")),
@@ -2748,6 +2771,7 @@ mod tests {
         ObjectRef::Name {
             raw: s.to_string(),
             normalized_lc: s.to_ascii_lowercase(),
+            namespace: None,
         }
     }
 

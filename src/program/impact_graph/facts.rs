@@ -531,8 +531,8 @@ pub(crate) fn first_string_arg(
 
 /// A page's number as an expression gives it.
 enum PageNumber<'f> {
-    /// `Page::"X"`.
-    Named(&'f str),
+    /// `Page::"X"`, and the namespace written before the name (ENG-1302).
+    Named(&'f str, Option<&'f str>),
     /// `X.ObjectId()` of this name.
     Of(&'f str),
     /// `ObjectId()` of anything else.
@@ -590,9 +590,11 @@ fn numbers_out(file: &al_syntax::ir::AlFile) -> Vec<(usize, u32, PageNumber<'_>)
     }
     let named = file.ir.iter_exprs().filter_map(|e| {
         let page = match &e.kind {
-            ExprKind::DatabaseReference(text) => {
+            ExprKind::DatabaseReference(text, namespace) => {
                 let (kind, _) = text.split_once("::")?;
-                (kind.trim().eq_fold_identifier("page")).then_some(PageNumber::Named(text))?
+                let namespace = namespace.as_ref().map(|n| n.0.as_str());
+                (kind.trim().eq_fold_identifier("page"))
+                    .then_some(PageNumber::Named(text, namespace))?
             }
             ExprKind::Member { object, member, .. } if is_object_id(member) => {
                 match &file.ir.expr(*object).kind {
@@ -688,7 +690,13 @@ fn pages_out(
                 .map(classify_type_text)
         };
         let pages = match number {
-            PageNumber::Named(page) => objects(&property_object_ref(page)),
+            PageNumber::Named(page, written) => {
+                let mut page = property_object_ref(page);
+                if let ObjectRef::Name { namespace, .. } = &mut page {
+                    *namespace = written.map(str::to_string);
+                }
+                objects(&page)
+            }
             PageNumber::Of(name) if name.eq_fold_identifier("currpage") => vec![from.clone()],
             PageNumber::Of(name) => match typed(name) {
                 Some(ParsedType::Object {
@@ -771,7 +779,11 @@ pub(crate) fn property_object_ref(value: &str) -> ObjectRef {
         Err(_) => {
             let raw = unquote_identifier(v);
             let normalized_lc = raw.fold_identifier();
-            ObjectRef::Name { raw, normalized_lc }
+            ObjectRef::Name {
+                raw,
+                normalized_lc,
+                namespace: None,
+            }
         }
     }
 }

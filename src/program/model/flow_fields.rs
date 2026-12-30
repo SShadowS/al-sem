@@ -754,9 +754,16 @@ fn record_ref_table(
     let mut table: Option<String> = None;
     for b in bindings {
         let t = match b {
-            crate::program::recordref_table::Binding::Table { reference, is_name } => tables
-                .by_reference(&routine.app_guid, reference, *is_name)
-                .map(|t| t.id.clone()),
+            crate::program::recordref_table::Binding::Table {
+                reference,
+                is_name,
+                namespace,
+            } => {
+                let found = tables.by_reference(&routine.app_guid, reference, *is_name);
+                (tables.symbols)
+                    .in_written_namespace(&routine.app_guid, found, namespace.as_deref())
+                    .map(|t| t.id.clone())
+            }
             crate::program::recordref_table::Binding::GetTable(v) => routine
                 .record_variables
                 .iter()

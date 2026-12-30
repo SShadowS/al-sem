@@ -74,6 +74,10 @@ pub enum CalleeShape {
         /// `false` when it is a decimal integer id.
         /// Meaningful only when `target_ref` is `Some`.
         target_is_name: bool,
+        /// ENG-1302: the namespace written before the name (`Codeunit::Harbour.Crane`). The run
+        /// starts the object of the name only when that is surely in it
+        /// (`resolver::surely_in_namespace`), else an unknown one.
+        target_namespace: Option<String>,
         /// ENG-266: the keyword receiver's expression (`Codeunit`, `Page`, …). The
         /// resolver looks its name up among the declared values first
         /// (`receiver::declared_value_lookup`): a declared one makes the call a member
@@ -118,15 +122,17 @@ impl PartialEq for CalleeShape {
                     object_kind: ok1,
                     target_ref: tr1,
                     target_is_name: tn1,
+                    target_namespace: ns1,
                     receiver: _,
                 },
                 CalleeShape::ObjectRun {
                     object_kind: ok2,
                     target_ref: tr2,
                     target_is_name: tn2,
+                    target_namespace: ns2,
                     receiver: _,
                 },
-            ) => ok1 == ok2 && tr1 == tr2 && tn1 == tn2,
+            ) => ok1 == ok2 && tr1 == tr2 && tn1 == tn2 && ns1 == ns2,
             (
                 CalleeShape::RecordOp {
                     receiver_text: rt1,
@@ -384,7 +390,7 @@ fn object_run_kind(text: &str) -> Option<&'static str> {
 /// an `ExprKind::DatabaseReference` (`Page::"X"` / `Report::42` / …) or a
 /// positive integer literal (`Codeunit.Run(50000)`, `Page.Run(21, Rec)`: the
 /// object's id, which the transpiled bodies of symbol packages always write).
-/// Returns `Some((target_ref, target_is_name))`; `None` when the first
+/// Returns `Some((target_ref, target_is_name, written namespace))`; `None` when the first
 /// argument is absent, `0` (`Page.Run(0, Rec)`: the table's lookup page,
 /// `full::zero_page_table`) or anything else (a runtime variable/expression —
 /// dynamic dispatch, not statically named). The body facts' `ObjectRun`
@@ -400,26 +406,27 @@ fn object_run_kind(text: &str) -> Option<&'static str> {
 pub(crate) fn static_database_reference_target(
     file: &AlFile,
     args: &[ExprId],
-) -> Option<(String, bool)> {
+) -> Option<(String, bool, Option<String>)> {
     let &first_arg = args.first()?;
-    let text = match &file.ir.expr(first_arg).kind {
-        ExprKind::DatabaseReference(text) => text,
+    let (text, namespace) = match &file.ir.expr(first_arg).kind {
+        ExprKind::DatabaseReference(text, namespace) => (text, namespace),
         ExprKind::Literal(al_syntax::ir::Literal::Int(n)) => {
-            return positive_object_id(n).map(|id| (id.to_string(), false));
+            return positive_object_id(n).map(|id| (id.to_string(), false, None));
         }
         _ => return None,
     };
+    let namespace = namespace.as_ref().map(|n| n.0.clone());
     let (_, tn) = text.split_once("::")?;
     let tn = tn.trim();
     if tn.starts_with('"') {
         // Quoted name: strip surrounding quotes.
-        Some((strip_quote_chars(tn), true))
+        Some((strip_quote_chars(tn), true, namespace))
     } else if tn.parse::<i64>().is_ok() {
         // Decimal integer id.
-        Some((tn.to_string(), false))
+        Some((tn.to_string(), false, namespace))
     } else {
         // Bare (unquoted) name.
-        Some((tn.to_string(), true))
+        Some((tn.to_string(), true, namespace))
     }
 }
 
@@ -509,15 +516,16 @@ fn classify_call(
                     )
                     .is_some()
                 {
-                    let (target_ref, target_is_name) =
+                    let (target_ref, target_is_name, target_namespace) =
                         match static_database_reference_target(file, args) {
-                            Some((name, is_name)) => (Some(name), is_name),
-                            None => (None, false),
+                            Some((name, is_name, namespace)) => (Some(name), is_name, namespace),
+                            None => (None, false, None),
                         };
                     return CalleeShape::ObjectRun {
                         object_kind: okind.to_string(),
                         target_ref,
                         target_is_name,
+                        target_namespace,
                         receiver: *object,
                     };
                 }

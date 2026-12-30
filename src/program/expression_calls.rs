@@ -789,6 +789,7 @@ fn named(name: &str) -> ObjectRef {
         Err(_) => ObjectRef::Name {
             raw: name.to_string(),
             normalized_lc: name.fold_identifier(),
+            namespace: None,
         },
     }
 }

@@ -501,7 +501,7 @@ impl ObjRef {
         ObjRef::Name(text.replace("\"\"", "\""), ns)
     }
 
-    /// A name or number whose quotes are gone (a part target, an `extends`
+    /// A name or number whose quotes are gone (an `extends`
     /// target, the model's `source_table_name`): digits are a number (a
     /// quoted number does not compile there, AL0806; `extends 50140` does:
     /// Fable r10), anything else one name.
@@ -2071,8 +2071,7 @@ fn linked_page<'m>(
     ctx_of: &dyn Fn(&'m ModelObject) -> RefCtx<'m>,
 ) -> Verdict {
     // A `RunObject` (`run_object`) names its kind (`Page "X"`); a part target is a
-    // page name only, which may hold spaces and start with a kind word (`"Report
-    // Lines"` arrives unquoted): never split.
+    // page name only: never split at a kind word.
     const OTHER_KINDS: &[&str] = &["codeunit", "report", "xmlport", "query", "table"];
     let mut names: Vec<ObjRef> = Vec::new();
     // An arm whose `RunObject` is another object kind: no page to link there
@@ -2088,8 +2087,8 @@ fn linked_page<'m>(
             other_kind_arm = true;
             continue;
         } else if !run_object {
-            // A part target: the lowerer's text, its quotes gone (ENG-222).
-            ObjRef::unquoted(t, None)
+            // A part target as written, its namespace checked as a `RunObject`'s (ENG-1302).
+            ObjRef::spelled(t)
         } else if head.eq_fold_identifier("page") && !rest.is_empty() {
             // `Page Ns."P"`, `Page Ns.P`: the raw property text, quotes kept,
             // typed from its spelling with its qualifier (review Fable r7,
@@ -2117,7 +2116,10 @@ fn linked_page<'m>(
             // (a missing package's) may have any source table, the asked one
             // too, so its own table neither confirms nor rules out (review sol
             // r10; r11, finding 2: a No from it was a wrong drop).
-            if !certain {
+            // ENG-1302: nor is a part's page, where the app that isn't loaded may have the one meant.
+            let whole = !run_object && matches!(one, ObjRef::Name(_, Some(_)));
+            let sure = (ctx.scope).is_none_or(|s| !whole || s.surely_names(ctx.app, &page.id));
+            if !certain || !sure {
                 return Verdict::Candidate(DeclCandidate::NamespaceNotDecided, vec![]);
             }
             let (srcs, absent) = page_tables(page);

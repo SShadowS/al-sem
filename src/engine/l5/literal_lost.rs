@@ -867,12 +867,14 @@ impl<'r, 'a> Reasons<'r, 'a> {
             .iter()
             .map(|t| {
                 use al_syntax::IdentifierFoldExt as _;
+                let end = crate::program::body::features::NAMESPACE_END;
+                let t = t.split_once(end).map_or(t.as_str(), |(_, name)| name);
                 let mut declared: Vec<&str> = self
                     .all
                     .tables_by_id
                     .values()
                     .map(|x| x.name.as_str())
-                    .filter(|n| n.fold_identifier() == *t)
+                    .filter(|n| n.fold_identifier() == t)
                     .collect();
                 declared.sort_unstable();
                 format!("\"{}\"", declared.first().copied().unwrap_or(t))
