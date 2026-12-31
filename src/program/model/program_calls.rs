@@ -828,7 +828,8 @@ fn attach_program_calls_with(
     if !varying.is_empty() {
         let nodes = &rows.row_nodes.node_of;
         for (r, n) in rows.workspace.routines.iter_mut().zip(nodes) {
-            r.names_vary = n.as_ref().and_then(|n| varying.get(&n.object).copied());
+            let base = n.as_ref().and_then(|n| varying.get(&n.object).copied());
+            r.names_vary = base.or(r.names_vary);
         }
     }
     calls.shared_bases = std::sync::Arc::new(shared_bases(program.body().ctx.graph()));

@@ -196,6 +196,14 @@ CDO_WS=<path> ENFORCE_CDO_WS=1 L4_CANONICAL_DUMP=/tmp/l4-cdo.txt \
 
 ## Re-freeze log
 
+- **2026-12-30, ENG-1306** (a table's procedure called without `Rec.` on a page with
+  `SourceTableTemporary` runs on the page's temporary record). Whole-program `f823a8ba…` ->
+  `3b3adceb…`; reverse index unchanged. Measured by dumping the canonical serialization with the
+  program before the change (reproduces the old digest exactly) and with the new one. A few routines
+  moved, none added or removed, and only in `db_effects`: every moved row is a stored one that is
+  temporary now, or a stored one that went because the same row was there as temporary already.
+  ENG-1307, in the same commit, moves nothing here. (The digest was written from the dump's printed
+  value, not by a regen.)
 - **2026-12-26, ENG-1126** (a page saved from code writes its row and runs its modify triggers).
   Whole-program `57493716…` -> `f823a8ba…`; reverse index `d37af63c…` -> `b6f1d4cb…`. Measured by
   dumping the canonical serialization with the program before the change (reproduces the old digest

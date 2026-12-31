@@ -265,10 +265,10 @@ line says so where it was not asked, or where it answered right.
   procedure a stored one. 3.1.0 does the same (ENG-1244).
 - When an `#if` stands inside the declaration of a table field, al-sem can lose the field's name. A condition such as
   `if Post then` on a page with its own procedure `Post` then counts as a call of the procedure in every build (ENG-1188).
-- On a page with `SourceTableTemporary = true`, `Fill()` without `Rec.` calls a method of the source table that writes
-  its own record. `prove` says `yes`, though only the temporary copy is written. So it does for `Rec.Fill()` in a
-  procedure that has its `var` section and its `begin` in the arms of an `#if`, or a parameter or return value in only
-  one arm. 3.1.0 does the same (ENG-1306).
+- On a page with `SourceTableTemporary = true`, `Rec.Fill()` or `Fill()` calls a procedure of the source table that
+  writes its own record. `prove` says `yes`, though only the temporary copy is written, when the calling procedure has
+  its `var` section and its `begin` in the arms of an `#if`, an `#if` inside another one in its `var` section, or a
+  parameter or return value in only one arm. 3.1.0 does the same (ENG-1317).
 - `callers-may-run-noninteractive` can say `yes` for code that no session without a user reaches, when the check goes
   through a Boolean variable (`Gui := GuiAllowed();`) or a procedure of your own, is written as `case GuiAllowed() of`,
   `System.GuiAllowed()` or `"GuiAllowed"`, or stands in every branch of an `#if` before the call. So it can when the
@@ -301,18 +301,20 @@ line says so where it was not asked, or where it answered right.
 **A wrong `no` that 3.1.0 gives too:**
 
 - A procedure has its `var` section and its `begin` in the arms of an `#if`, and declares a record there with the name
-  of a global, or of the page's `Rec`, on another table. al-sem doesn't read that declaration, so `prove` says `no` for
-  the table that is written. For the other one it can say a wrong `yes` (ENG-1295).
-- A table's or a page's procedure declares `Rec` or `xRec` inside an `#if`, so in some builds only, as a temporary
-  record or one of another table. In the other builds the name means the object's own record, but `prove` takes it for
-  the declared one everywhere and says `no` for the object's table (ENG-1307).
+  of a global, or of the page's `Rec`, on another table. Or a parameter has that name only in a later arm of a header
+  that varies. al-sem doesn't read that declaration, so `prove` says `no` for the table that is written. For the other
+  one it can say a wrong `yes` (ENG-1295).
 - A procedure of a report extension declares a stored record with the name of a temporary data item, or of a temporary
   `protected` variable, of the base report, and al-sem doesn't read that declaration, because the procedure has its
   `var` section and its `begin` in the arms of an `#if`, or one `#if` inside another in its `var` section. `prove` takes
-  the name for the base report's record and says `no` for the table (ENG-1307).
-- In a table or on a page a variable, parameter or return value `xRec` is no record but a `RecordRef`. `prove` takes it
-  for the object's own record before the change, so it can say `no` for the table that `xRec.Insert()` writes
-  (ENG-1307).
+  the name for the base report's record and says `no` for the table (ENG-1317).
+- In a table or on a page the return value is named `xRec` and is a `RecordRef`. `prove` takes it for the object's own
+  `xRec`: it says `no` for the table that `xRec.Insert()` writes, and can say `yes` for the object's own (ENG-1317).
+- A procedure declares `Rec` or `xRec` as a record of another table in some builds only and inserts it with
+  `Insert(true)`. In the other builds the trigger of the object's own table runs, but `callers-have-pending-writes`
+  leaves this caller out for the trigger and what it calls, and can say `no` (ENG-1317).
+- A page has its `SourceTable` in one arm of an `#if` and a global `Rec` of another table in the other arm. `prove` takes
+  `Rec` for the global one in every build and says `no` for the source table (ENG-1317).
 - A table field with `Access = Protected` or `Local` has the name of a record method, such as `Insert`, and code that
   can't see the field writes `if C.Insert then;` without parentheses. That inserts, but `prove` takes it for the field
   and says `no` (ENG-1278).
@@ -410,6 +412,52 @@ line says so where it was not asked, or where it answered right.
   loaded table whose package is older than the needed version. `prove` can then say `no` for code that runs, as in 3.1.0
   (ENG-1316). What a routine does is judged without the apps in `.alpackages` that the project doesn't need, also where one
   has a table of the same name; only the `callers-` questions see their calls.
+
+### Fixed (ENG-1307: a `Rec` or `xRec` that only some builds declare)
+
+- A procedure of a table, a page or an extension of one, or a trigger on a request page, declares `Rec` or `xRec`
+  inside an `#if`, or has a parameter or return value of that name in the first arm of a header that varies. In the
+  other builds the name means the object's own record, but al-sem took it for the declared one everywhere. So `prove`
+  could say `no` for the object's table, and for what the table's triggers, procedures and subscribers write. It says
+  `unknown` now, for such a procedure and for what calls it, with the reason `own-record-varies-by-build`. 3.1.0 said
+  `no` too.
+- A `yes` about what the procedure itself writes stays, because one build does it. A right `no` in such a procedure
+  becomes `unknown` too, also about a table that no build writes. Inside the procedure nothing changes where the arms of
+  one `#if … #else` all declare the name and the header doesn't vary. With two separate `#if` blocks, or a header that
+  varies in another place, a right answer can become `unknown`. The `callers-…` questions can become `unknown` for a
+  procedure whose name such a procedure calls on another object.
+- In a table or on a page a variable or parameter `xRec` can be a `RecordRef`. al-sem took it for the object's own
+  `xRec`, so `prove` could say `yes` for the object's table and `no` for the table that `xRec.Insert()` really writes.
+  It follows the `RecordRef` now. 3.1.0 gave the same wrong answers. Where only some builds declare it, a right `yes`
+  about the object's own table is `unknown` now (ENG-1317).
+- Such a `Rec` can go on to another procedure or to a `local` event. The record then counted as temporary there, so
+  `callers-have-pending-writes` could say `no`, and so could `writes-table` for the event's subscriber. They say
+  `unknown` now, and d1 reports a loop over such a record that it left out before. In an extension whose base al-sem
+  can't decide, because two apps have an object of that name or an `#if` chooses it, this goes for every `Rec` or `xRec`
+  handed on. So d1 can report a loop there though the record is temporary in every build (ENG-1317).
+- Inside the procedure itself the detectors still take such a `Rec` for what it is declared as, so d1 leaves out a loop
+  there when the record is temporary in one build only.
+- `impact`'s base cache is rebuilt once.
+
+### Fixed (ENG-1306: `Fill()` without `Rec.` on a page with temporary records)
+
+- On a page with `SourceTableTemporary = true`, `Fill()` without `Rec.` runs the table's procedure on the page's own
+  record, as `Rec.Fill()` does (ENG-848). `prove` said that the page writes the table, though only the temporary copy
+  changes. It says `no` now, also in an extension of the page, and d1 no longer reports a loop over such a call. 3.1.0
+  said `yes` too.
+- d1 also leaves out such a loop when the call comes after a check like `if not Rec.IsTemporary() then exit;` or stands
+  in a report's data item with `UseTemporary = true`; `prove` already said `no` there. The same goes for a loop inside
+  the table's procedure, when every call that al-sem sees runs it on a temporary record.
+- `callers-have-pending-writes` says `unknown` instead of a wrong `yes` for code that runs after such a call or that the
+  table's procedure calls, as with `Rec.Fill()`. It says `no` where that procedure only hands its record on to a
+  parameter declared `temporary`, that one is written, and every call that al-sem sees is on a temporary record.
+- The answer stays when the page's own procedure runs (with the app's `NoImplicitWith`, or when the table's is `local`)
+  and under a `with`. When one call runs another procedure in each build (`Fill()` in one arm of an `#if`, `Pour()` in
+  the other), a `yes` becomes `unknown`, also a right one, as it is with `Rec.`.
+- When an `#if` on such a page cuts a block of a procedure in two and that procedure calls anything without a record
+  before it, such as `Message()`, `callers-have-pending-writes` can say `unknown` where it said a right `no`, for code
+  that runs after the procedure.
+- `impact`'s base cache is rebuilt once.
 
 ### Changed (ENG-1302: an object named with its namespace is the one of that namespace)
 
@@ -512,7 +560,6 @@ line says so where it was not asked, or where it answered right.
 - In such code of a table, a temporary page or a temporary data item a right `no` for `Insert()` without `Rec.`, or for
   the page's own save, becomes `unknown` too. So does a right `no` where the hidden `Rec` is itself a temporary record,
   and a right `yes` in such code of a table that runs on a stored record.
-- `Fill()` without `Rec.` is not changed (see the known limits).
 - `impact`'s base cache is rebuilt once.
 
 ### Fixed (ENG-1155, ENG-1156, ENG-1227: code that leaves at once for a temporary record)

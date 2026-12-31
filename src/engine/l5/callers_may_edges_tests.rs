@@ -1584,3 +1584,41 @@ fn a_page_events_subscriber_that_may_leave_is_no_sure_write() {
     let cases = (cases.iter()).map(|(a, code)| (*a, "M C::Target", PENDING, code.as_str()));
     check(&cases.collect::<Vec<_>>(), str::to_string);
 }
+
+/// ENG-1307: the same page run on a `Rec` that is the opener's own in one build only. A stored one is enough: that
+/// build leaves a write open. One that is temporary there, or the record of an extension whose base depends on the
+/// build, proves nothing. So `opens_on_stored` needs no `record_varies`: only a surely stored record gives its `yes`.
+/// The extension's `Rec` gets none because its state is `unknown`, also without the refusal of the page's own `Rec`.
+#[test]
+fn a_page_run_on_a_rec_that_varies_is_sure_only_where_a_build_hands_a_stored_one() {
+    let program = |opener: &str, declared: &str, record: &str, body: &str| {
+        cu(&format!(
+            "[EventSubscriber(ObjectType::Page, Page::\"M Page\", 'OnOpenPageEvent', '', false, false)] local procedure OnOpen(var Rec: Record \"M Shelf\") var L: Record \"M Log\"; begin {body} end; procedure Target() begin end;"
+        )) + &format!(
+            "table 50120 \"M Shelf\" {{ fields {{ field(1; K; Integer) {{ }} }} }} page 50123 \"M Page\" {{ SourceTable = \"M Shelf\"; }}\n{opener} procedure Show() var A: Codeunit \"M C\";{declared} begin Page.RunModal(Page::\"M Page\", {record}); A.Target(); end; }}"
+        )
+    };
+    let leaves = "if Rec.IsTemporary() then exit; L.Insert();";
+    let host = "page 50124 \"M Host\" { SourceTable = \"M Shelf\"; SourceTableTemporary = true;";
+    let extension = "page 50124 \"M Host\" { SourceTable = \"M Shelf\"; } page 50125 \"M Side\" { SourceTable = \"M Shelf\"; }\n#if OLD\npageextension 50126 \"M More\" extends \"M Host\"\n#else\npageextension 50126 \"M More\" extends \"M Side\"\n#endif\n{";
+    let one = |ty: &str| format!("\n#if OLD\n    Rec: Record \"M Shelf\"{ty};\n#endif\n");
+    let cases = [
+        (
+            "yes",
+            program(host, "Kept: Record \"M Shelf\";", "Kept", leaves),
+        ),
+        (
+            "unknown",
+            program(host, "Kept: Record \"M Shelf\" temporary;", "Kept", leaves),
+        ),
+        ("yes", program(host, &one(""), "Rec", leaves)),
+        ("unknown", program(host, &one(" temporary"), "Rec", leaves)),
+        (
+            "yes",
+            program(host, &one(" temporary"), "Rec", "L.Insert();"),
+        ),
+        ("unknown", program(extension, "", "Rec", leaves)),
+    ];
+    let cases = (cases.iter()).map(|(a, code)| (*a, "M C::Target", PENDING, code.as_str()));
+    check(&cases.collect::<Vec<_>>(), str::to_string);
+}

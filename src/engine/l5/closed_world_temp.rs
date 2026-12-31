@@ -654,17 +654,7 @@ pub(crate) fn passed_to_params<'a>(
                     .iter()
                     .find(|c| Some(c.id.as_str()) == e.callsite_id)
                     .ok_or(passed::UNNAMED)?;
-                let name = match &cs.callee {
-                    PCallee::Member { receiver, .. } if i == RECEIVER_PARAM_INDEX => {
-                        Some(receiver.as_str())
-                    }
-                    _ => cs
-                        .argument_bindings
-                        .iter()
-                        .find(|b| b.parameter_index == i)
-                        .and_then(|b| b.source_variable_name.as_deref()),
-                };
-                (cs.source_temp_state_for(i), name)
+                (cs.source_temp_state_for(i), cs.source_name_for(i))
             }
             "implicit-trigger" if i == RECEIVER_PARAM_INDEX => {
                 let op = caller
@@ -679,15 +669,19 @@ pub(crate) fn passed_to_params<'a>(
             }
             _ => return Err(passed::UNCERTAIN),
         };
-        match TempStateKind::from_p_temp_state(state.ok_or(passed::UNCERTAIN)?) {
+        let state = TempStateKind::from_p_temp_state(state.ok_or(passed::UNCERTAIN)?);
+        // One declared stored is stored in its build, whatever another build has.
+        if caller.record_varies(name) && !matches!(state, TempStateKind::Known(false)) {
+            return Err(passed::UNCERTAIN);
+        }
+        match state {
             TempStateKind::ParameterDependent(j) => Ok((e.from, j)),
             TempStateKind::Known(true) => {
-                let v = name
-                    .and_then(|n| {
-                        caller
-                            .record_variables
-                            .iter()
-                            .find(|v| name_matches(n, &v.name))
+                let v = (caller.record_variables.iter())
+                    .find(|v| match name {
+                        Some(n) => name_matches(n, &v.name),
+                        // ENG-1306: `Fill()` without `Rec.` runs on the caller's own record.
+                        None => i == RECEIVER_PARAM_INDEX && v.is_implicit_rec,
                     })
                     .ok_or(passed::UNNAMED)?;
                 v.parameter_index
@@ -997,6 +991,9 @@ fn prove_inner(
         let Some(binding) = cs.argument_bindings.iter().find(|b| b.parameter_index == i) else {
             return false;
         };
+        if caller.record_varies(binding.source_variable_name.as_deref()) {
+            return false;
+        }
         let Some(src) = &binding.source_temp_state else {
             return false;
         };

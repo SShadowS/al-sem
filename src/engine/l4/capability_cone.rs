@@ -9347,7 +9347,9 @@ codeunit 50111 "Cell Calls"
         // 93: + `baseline-before-loops/ws` (ENG-1024)
         // 94: + `page-errors/ws` (ENG-322)
         // 97: + three under `eng848-page-rec` (ENG-848)
-        ("fixtures", 97),
+        // 100: + `eng848-page-rec/{bare,bare-own,loops}` (ENG-1306)
+        // 108: + eight under `eng1307-own-record` (ENG-1307)
+        ("fixtures", 108),
         ("r3a4-fixtures", 1),
         ("r3a5-fixtures", 1),
         ("r2-5b-fixtures", 1),
