@@ -125,6 +125,8 @@ fn capability_extra_heap(t: &mut Tally, e: &CapabilityExtra) {
             method,
             body_arg_source,
             possible: _,
+            // Never on a stored fact but a producer's, few.
+            chosen: _,
         } => {
             t.strs([method]);
             if let Some(vs) = body_arg_source {

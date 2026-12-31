@@ -1063,6 +1063,145 @@ fn a_source_table_field_flips_the_pages_isolated_storage() {
     );
 }
 
+/// The HTTP methods of `routine`'s live digest rows, sorted; `?` behind one that is only possible.
+/// With `--detail`, equal to a cold run over `ws`: the short form folds a second HTTP row.
+fn sends(what: &str, rev: &Revision, ws: &Path, routine: &str) -> Vec<String> {
+    use crate::engine::l5::digest_cli::{DigestJob, DigestRequest};
+    fn detailed<'a>(
+        inputs: &'a Arc<crate::program::inputs::WorkspaceInputs>,
+        routine: &str,
+    ) -> DigestJob<'a> {
+        let request = DigestRequest {
+            inputs,
+            changed_files: None,
+            changed_routines: Some(vec![routine.to_string()]),
+            diff_text: None,
+            alsem_ver: "test",
+            deterministic: true,
+            single_app: false,
+            tests: false,
+            include_reads: false,
+            diff_root: crate::engine::l5::digest_cli::DiffRoot::Workspace.into(),
+        };
+        let render = crate::engine::l5::digest_v3::DigestRender {
+            detail: true,
+            ..Default::default()
+        };
+        DigestJob::new(request, false, None).with_render(render)
+    }
+    let warm = rev
+        .answer(
+            &detailed(&rev.inputs, routine),
+            &crate::engine::resident::store::Control::unreserved(),
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let fresh = crate::program::inputs::WorkspaceInputs::read(ws, &REVISION_READ);
+    let cold = crate::engine::batch::standalone_output(&detailed(&fresh, routine));
+    assert!(warm == cold, "{what}: the detailed digest equals cold");
+    let mut out = Vec::new();
+    for a in &warm.actions {
+        if let WriteAction::Stdout(b) = a {
+            let v: serde_json::Value = serde_json::from_slice(b).expect("digest JSON");
+            let rows = v["payload"]["entries"][0]["effects"].as_array();
+            for x in rows.unwrap().iter().filter(|x| x["status"] == "live") {
+                let detail = &v["payload"]["effects"][x["effect"].as_str().unwrap()]["detail"];
+                if let Some(m) = detail["method"].as_str() {
+                    let open = detail["possible"] == "true";
+                    out.push(m.to_lowercase() + if open { "?" } else { "" });
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What `Go` sends in a resident session: `cold`, then after each edit (file, from, to). Every answer
+/// and the fold equal cold at each step, only part is folded again, and the last edit undoes the rest.
+fn sends_flip(files: [(&str, &str); 2], cold: &[&str], edits: &[(&str, &str, &str, &[&str])]) {
+    let (dir, s) = session(&[
+        ("src/Tables.al", TABLES),
+        ("src/Aside.al", ASIDE),
+        files[0],
+        files[1],
+    ]);
+    let ws = dir.path();
+    let (rev, _, _) = step("cold", &s, ws, &["Go"]);
+    assert_eq!(sends("cold", &rev, ws, "Go"), cold);
+    let before = digest_of(&rev, "Go");
+    drop(rev);
+    for (n, (file, from, to, want)) in edits.iter().enumerate() {
+        let what = format!("edit {n}: {file}: {to}");
+        edit(ws, file, from, to);
+        let (rev, _, report) = step(&what, &s, ws, &["Go"]);
+        assert_partial(&what, &report);
+        assert_eq!(sends(&what, &rev, ws, "Go"), *want, "{what}");
+        if n + 1 == edits.len() {
+            assert_eq!(digest_of(&rev, "Go"), before, "undone: as before");
+        }
+    }
+}
+
+/// ENG-809, resident: an HTTP call becomes only possible, and certain again, when a way out before it
+/// comes and goes: in another file than the caller's (`Hand`), and in the caller's own (`Near`).
+///
+/// Red: `member_digests` giving every routine the same digest: the old answer stays.
+#[test]
+fn a_way_out_before_an_http_call_flips_the_callers_mark() {
+    let (sure, leaves) = ("Load.Clear();", "if Calm then exit;");
+    sends_flip(
+        [
+            (
+                "src/Far.al",
+                "codeunit 50146 \"RFar\"\n{\n    procedure Hand(Calm: Boolean)\n    var\n        Client: HttpClient;\n        Answer: HttpResponseMessage;\n        Load: HttpContent;\n    begin\n        Load.Clear();\n        Client.Post('u', Load, Answer);\n    end;\n}\n",
+            ),
+            (
+                "src/Hub.al",
+                "codeunit 50147 \"RHub\"\n{\n    procedure Go(Calm: Boolean)\n    var\n        Far: Codeunit \"RFar\";\n    begin\n        Far.Hand(Calm);\n        Near(Calm);\n    end;\n\n    procedure Near(Calm: Boolean)\n    var\n        Client: HttpClient;\n        Answer: HttpResponseMessage;\n        Load: HttpContent;\n    begin\n        Load.Clear();\n        Client.Put('u', Load, Answer);\n    end;\n}\n",
+            ),
+        ],
+        &["post", "put"],
+        &[
+            ("src/Far.al", sure, leaves, &["post?", "put"]),
+            ("src/Hub.al", sure, leaves, &["post?", "put?"]),
+            ("src/Far.al", leaves, sure, &["post", "put?"]),
+            ("src/Hub.al", leaves, sure, &["post", "put"]),
+        ],
+    );
+}
+
+/// ENG-1303, resident: the method a caller's value chooses in another file, when either file changes:
+/// the condition there, and here the name of a local in an `#if`, which then hides the enum. (Over a
+/// global option with other members the value would go unread by the type alone.)
+///
+/// Red: `label_names` (`ir_walk.rs`) without the names that some build lacks: a certain method.
+#[test]
+fn an_edit_flips_the_method_a_value_chooses_in_another_file() {
+    let (other, same) = ("Cable: Enum", "Gear: Enum");
+    let (one, zero) = ("Kind = Kind::Lift", "Kind = Kind::Drop");
+    sends_flip(
+        [
+            (
+                "src/S.al",
+                "codeunit 50144 \"RSend\"\n{\n    procedure Hand(Kind: Enum Gear)\n    var\n        Client: HttpClient;\n        Answer: HttpResponseMessage;\n        Load: HttpContent;\n    begin\n        if Kind = Kind::Lift then\n            Client.Post('u', Load, Answer)\n        else\n            Client.Get('u', Answer);\n    end;\n}\n\nenum 50148 Gear\n{\n    value(0; Drop) { }\n    value(1; Lift) { }\n}\n",
+            ),
+            (
+                "src/C.al",
+                "codeunit 50145 \"RCall\"\n{\n    procedure Go()\n    var\n        S: Codeunit \"RSend\";\n#if OLDSLIP\n        Cable: Enum Gear;\n#endif\n    begin\n        S.Hand(Gear::Lift);\n    end;\n}\n",
+            ),
+        ],
+        &["post"],
+        &[
+            ("src/S.al", one, zero, &["get"]),
+            // The other call is `literal-dead`: that step reads the local as if every build had it.
+            ("src/C.al", other, same, &["get?"]),
+            ("src/S.al", zero, one, &["post?"]),
+            ("src/C.al", same, other, &["post"]),
+        ],
+    );
+}
+
 const MARK_LEAF: &str = r#"codeunit 50110 "Mark Leaf"
 {
     procedure MarkIt()

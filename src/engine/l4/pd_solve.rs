@@ -18,11 +18,12 @@
 //! producer's observed parameter indices and three constants, and `reqs` from
 //! the observed literals, so the state space is finite even on cycles.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::capability_cone::{
-    CapabilityExtra, CapabilityFact, TypedEdgeGraph, TypedOutEdge, fact_pd_index, site_reqs,
+    CapabilityExtra, CapabilityFact, TypedEdgeGraph, TypedOutEdge, method_choice, producer_param,
+    site_reqs,
 };
 use super::param_guard::{FrameGuards, Req, across_edge, conjoin};
 use super::summary::TempState;
@@ -179,6 +180,35 @@ pub struct ConeArena {
     pub by_routine: HashMap<Arc<str>, Vec<StateIx>>,
 }
 
+/// ENG-1303: who sends with one HTTP call whose method a parameter chooses ([`ConeArena::sends`]).
+#[derive(Debug, Clone)]
+pub struct Sends<N> {
+    /// Each routine that does: whether only possibly, and its states.
+    pub callers: BTreeMap<N, (bool, Vec<StateIx>)>,
+    /// Each state's ways on to the call.
+    pub on: BTreeMap<StateIx, Vec<SendStep<N>>>,
+}
+
+/// A call on a way to such an HTTP call.
+#[derive(Debug, Clone)]
+pub struct SendStep<N> {
+    pub callsite: Option<String>,
+    /// The routine it calls, and that routine's state.
+    pub to: N,
+    pub state: StateIx,
+    /// Whether it lies on a shortest way. A state of the HTTP call's own procedure has no such step.
+    pub nearer: bool,
+}
+
+impl<N> Default for Sends<N> {
+    fn default() -> Self {
+        Sends {
+            callers: BTreeMap::new(),
+            on: BTreeMap::new(),
+        }
+    }
+}
+
 /// A solve's producers and working states before [`finalize`] stores them (ENG-104).
 struct WorkArena<'n> {
     producers: Vec<Producer>,
@@ -273,6 +303,70 @@ impl ConeArena {
     pub fn routine_of(&self, ix: StateIx) -> &Arc<str> {
         &self.routines[self.states[ix].routine as usize]
     }
+    /// Whether state `ix` is a table operation's. An HTTP call's (ENG-1303) say nothing of a temporary
+    /// record, so the snapshot's arena, which does, leaves them out: digest finds the call's path as
+    /// for any other fact.
+    pub(crate) fn is_table(&self, ix: StateIx) -> bool {
+        method_choice(&self.producers[self.states[ix].producer()].fact).is_none()
+    }
+
+    /// ENG-1303: per HTTP call whose method a parameter chooses (its call site), each of `subjects`
+    /// (every routine with `None`) that sends with it, named by `name`, and how it gets there.
+    pub(crate) fn sends<N: Ord>(
+        &self,
+        subjects: Option<&std::collections::BTreeSet<String>>,
+        name: impl Fn(&Arc<str>) -> N,
+    ) -> BTreeMap<String, Sends<N>> {
+        let chosen = |p: &&Producer| method_choice(&p.fact).is_some();
+        let mut out: BTreeMap<String, Sends<N>> = (self.producers.iter().filter(chosen))
+            .map(|p| (p.operation_id.clone(), Sends::default()))
+            .collect();
+        if out.is_empty() {
+            return out;
+        }
+        let mut open: Vec<StateIx> = match subjects {
+            None => (0..self.states.len()).collect(),
+            Some(ids) => (ids.iter())
+                .filter_map(|id| self.by_routine.get(id.as_str()))
+                .flatten()
+                .copied()
+                .collect(),
+        };
+        open.retain(|&ix| !self.is_table(ix));
+        for &ix in &open {
+            let state = &self.states[ix];
+            let possible = state.t != TempState::Known(true);
+            let call = &self.producers[state.producer()].operation_id;
+            let sends = out.get_mut(call).expect("every such producer has an entry");
+            let caller = (sends.callers.entry(name(self.routine_of(ix))))
+                .or_insert_with(|| (true, Vec::new()));
+            caller.0 &= possible;
+            caller.1.push(ix);
+        }
+        while let Some(ix) = open.pop() {
+            let state = &self.states[ix];
+            let call = &self.producers[state.producer()].operation_id;
+            let sends = out.get_mut(call).expect("every such producer has an entry");
+            if sends.on.contains_key(&ix) {
+                continue;
+            }
+            let steps = (self.links_of(ix).iter())
+                .map(|l| {
+                    let next = l.callee_state();
+                    open.push(next);
+                    SendStep {
+                        callsite: self.edges[l.edge()].callsite.clone(),
+                        to: name(self.routine_of(next)),
+                        state: next,
+                        nearer: self.states[next].dist() < state.dist(),
+                    }
+                })
+                .collect();
+            sends.on.insert(ix, steps);
+        }
+        out
+    }
+
     /// State `ix`'s requirements (empty for an unguarded state).
     #[must_use]
     pub fn reqs_of(&self, ix: StateIx) -> &[Req] {
@@ -633,11 +727,37 @@ pub(crate) fn cross_edge(
     Some((t, reqs))
 }
 
-/// The producer's raw fact with its temp state set to `t`.
+/// [`cross_edge`] for a state of `producer` over the incoming edge `ie`. ENG-1303: an HTTP call whose
+/// method a parameter chooses goes by what the caller passes, `t` saying how it sends there.
+fn cross_producer(
+    producer: &CapabilityFact,
+    t: &TempState,
+    reqs: &[Req],
+    ie: &InEdge<'_, '_>,
+    callee: Option<&ModelRoutine>,
+) -> Option<(TempState, Vec<Req>)> {
+    match method_choice(producer) {
+        Some(choice) => {
+            let t = choice.cross(t, ie.from, ie.e)?;
+            let reqs = carry_reqs(reqs, ie.e, ie.caller, callee, ie.frame, ie.edge_reqs)?;
+            Some((t, reqs))
+        }
+        None => cross_edge(t, reqs, ie.e, ie.caller, callee, ie.frame, ie.edge_reqs),
+    }
+}
+
+/// The producer's raw fact as a routine sees it where its state is `t`.
 fn rep_for(fact: &CapabilityFact, t: &TempState) -> CapabilityFact {
     let mut rep = fact.clone();
-    if let Some(CapabilityExtra::Table { temp_state, .. }) = &mut rep.extra {
-        *temp_state = Some(t.to_p());
+    match &mut rep.extra {
+        Some(CapabilityExtra::Table { temp_state, .. }) => *temp_state = Some(t.to_p()),
+        Some(CapabilityExtra::Http {
+            possible, chosen, ..
+        }) => {
+            *possible = *t != TempState::Known(true);
+            *chosen = None;
+        }
+        _ => {}
     }
     rep
 }
@@ -1285,7 +1405,7 @@ fn seed_of<'a>(
     names: &'a HashSet<Arc<str>>,
     frames: &HashMap<String, FrameGuards>,
 ) -> (&'a Arc<str>, TempState, Vec<Req>) {
-    let i0 = fact_pd_index(&prod.fact).expect("a producer is parameter-dependent");
+    let i0 = producer_param(&prod.fact).expect("a producer is parameter-dependent");
     let reqs = frames
         .get(&*prod.owner)
         .and_then(|fg| site_reqs(fg, &prod.fact))
@@ -1385,9 +1505,7 @@ fn solve_producer<'g, 'a>(
         let (t, reqs, dist) = (st.t.clone(), st.reqs.clone(), st.dist as usize);
         let callee = routines_by_id.get(&**c).copied();
         for ie in incoming.get(&**c).map_or(&[][..], Vec::as_slice) {
-            let Some((t2, reqs2)) =
-                cross_edge(&t, &reqs, ie.e, ie.caller, callee, ie.frame, ie.edge_reqs)
-            else {
+            let Some((t2, reqs2)) = cross_producer(&prod.fact, &t, &reqs, ie, callee) else {
                 continue;
             };
             let key = (addr(ie.name), t2, reqs2);
@@ -1498,8 +1616,7 @@ fn solve_fresh_serial<'g>(
         );
         let callee = routines_by_id.get(&*c).copied();
         for ie in incoming.get(&*c).map_or(&[][..], Vec::as_slice) {
-            let Some((t2, reqs2)) =
-                cross_edge(&t, &reqs, ie.e, ie.caller, callee, ie.frame, ie.edge_reqs)
+            let Some((t2, reqs2)) = cross_producer(&producers[p].fact, &t, &reqs, ie, callee)
             else {
                 continue;
             };

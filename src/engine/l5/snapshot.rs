@@ -261,6 +261,7 @@ fn snap_capability_extra(e: &CapabilityExtra) -> SnapCapabilityExtra {
             method,
             body_arg_source,
             possible,
+            chosen: _,
         } => SnapCapabilityExtra::Http {
             method: method.clone(),
             body_arg_source: body_arg_source.as_ref().map(snap_value_source),
@@ -1608,6 +1609,9 @@ pub struct PdArena {
     pub links: Vec<(StateIx, EdgeIx)>,
     /// Stable routine id → its states (seed included), in state order.
     pub by_routine: HashMap<RoutineId, Vec<StateIx>>,
+    /// ENG-1303: call site of an HTTP call whose method a parameter chooses → the routines that send
+    /// with it, and how (`ConeArena::sends`). No state above is such a call's.
+    pub sends: std::collections::BTreeMap<String, crate::engine::l4::pd_solve::Sends<RoutineId>>,
 }
 
 #[derive(Debug, Clone)]
@@ -3664,7 +3668,7 @@ fn derive_pd_arena(
     let map = inp.routine_to_stable;
     // The kept states and their new indexes (identity when unscoped).
     let keep: Vec<bool> = match subjects {
-        None => vec![true; cone.states.len()],
+        None => (0..cone.states.len()).map(|ix| cone.is_table(ix)).collect(),
         Some(subjects) => {
             let mut keep = vec![false; cone.states.len()];
             let mut stack: Vec<usize> = subjects
@@ -3672,6 +3676,7 @@ fn derive_pd_arena(
                 .filter_map(|s| cone.by_routine.get(s.as_str()))
                 .flatten()
                 .copied()
+                .filter(|&ix| cone.is_table(ix))
                 .collect();
             while let Some(ix) = stack.pop() {
                 if std::mem::replace(&mut keep[ix], true) {
@@ -3722,7 +3727,10 @@ fn derive_pd_arena(
         }
     }
 
-    let mut out = PdArena::default();
+    let mut out = PdArena {
+        sends: cone.sends(subjects, |r| stable_routine_shared(r, map)),
+        ..PdArena::default()
+    };
     let mut unmapped_edges: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut stable_of: HashMap<usize, RoutineId> = HashMap::new();
     for (old_ix, s) in cone.states.iter().enumerate() {

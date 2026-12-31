@@ -29,13 +29,16 @@ use std::sync::LazyLock;
 use al_syntax::IdentifierFoldExt;
 use regex::Regex;
 
+use crate::engine::l5::literal_reach::values::Fixed;
 use crate::program::body::features::{FlowFact, PCFNNode, PathHint};
 use crate::program::model::workspace::ModelRoutine;
 
-/// Of `calls` (the HTTP calls of `r`: call site id → method) the ones that are only possible.
+/// Of `calls` (the HTTP calls of `r`: call site id → method) the ones that are only possible. With
+/// `fixed`: in a run where that parameter holds that value, `calls` being those it can reach.
 pub(crate) fn possible_calls<'a>(
     r: &ModelRoutine,
     calls: &HashMap<&'a str, &'static str>,
+    fixed: Option<&Fixed<'_>>,
 ) -> HashSet<&'a str> {
     if calls.is_empty() {
         return HashSet::new();
@@ -48,6 +51,7 @@ pub(crate) fn possible_calls<'a>(
             // `find`, not `iter`: it reads a base object's `protected var`s too.
             || (r.variables.find(|v| is_report(&v.declared_type))).is_some(),
         r,
+        fixed,
     };
     let certain = (r.statement_tree.as_ref())
         .and_then(|t| walk.node(t, Sent::new(), false).at_any_end())
@@ -173,6 +177,7 @@ struct Walk<'a, 'r> {
     /// Whether the routine stands in a report or an XMLport or sees a variable of one.
     report: bool,
     r: &'r ModelRoutine,
+    fixed: Option<&'r Fixed<'r>>,
 }
 
 /// Whether `of_type` names a report or an XMLport: `Report "Slip"`, `ReportExtension`,
@@ -229,6 +234,18 @@ impl Walk<'_, '_> {
             ("block" | "case-branch", _) | ("other", Some(FlowFact::With)) => {
                 self.list(children, sent, chosen)
             }
+            ("if", _) if let Some(holds) = self.fixed.and_then(|f| f.holds(n)) => {
+                let runs = if holds {
+                    children
+                } else {
+                    n.else_children.as_deref()
+                };
+                self.list(runs, sent, chosen)
+            }
+            ("case", _) if let Some(arm) = self.fixed.and_then(|f| f.arm(n)) => match arm {
+                Some(arm) => self.node(arm, sent, chosen),
+                None => Run::on(sent),
+            },
             ("if", _) => {
                 let counts = chosen || self.counts(flow);
                 let arm = |of| self.list(of, sent.clone(), counts);

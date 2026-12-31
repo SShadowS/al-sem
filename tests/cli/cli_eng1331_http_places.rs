@@ -3,8 +3,8 @@
 //! so a call with the same method and another URL was missing.
 //!
 //! DISCRIMINATION: (1) sites asked for with the kept call's URL again (`reconstruct_site_witnesses`):
-//! the rows with two calls of one method lose one. (2) no method in `fact_equivalent`: `RuledOut`
-//! lists an order, and `Mixed` has one path for two calls. (3) an HTTP row judged with all others of
+//! the rows with two calls of one method lose one. (2) no method in `fact_equivalent`:
+//! `Mixed` has one path for two calls. (3) an HTTP row judged with all others of
 //! its kind (`judge_row`): `NeverSecond` counts a call that never runs. (4) the URL left out of every
 //! search: `Paths` shows the way to another call. (5) no question what runs beyond a crossing
 //! (`literal_reach_entries`): `NeverAbroad` and `AbroadTwoWays` count one place too many. (6) no
@@ -132,8 +132,8 @@ const PLACES: [(&str, &[&str]); 26] = [
     ("AbroadNotRead", &["First Get", "beyond"]),
     ("AbroadTwoWays", &["First Get", "beyond", "beyond never"]),
     ("InTwoBuilds", &["Built Get", "Built Get"]),
-    // `Order` is never asked to order: its method has no kept call, and `Get` doesn't bring it back.
-    ("RuledOut", &["First Get"]),
+    // `Order` is never asked to order, and the row says so.
+    ("RuledOut", &["First Get", "Order Post? never"]),
     ("Open", &["First Get", "Order Post?"]),
     // Only a call that a fixed value stops on every way is ruled out.
     ("NeverSecond", &["First Get", "Maybe Get? never"]),

@@ -83,6 +83,9 @@ mod counts;
 #[path = "literal_values.rs"]
 pub(crate) mod values;
 
+#[path = "method_choice.rs"]
+pub(crate) mod method_choice;
+
 #[path = "literal_flow.rs"]
 mod lflow;
 
