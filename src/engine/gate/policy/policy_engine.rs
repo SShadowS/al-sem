@@ -30,7 +30,8 @@ use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{FactRef, InheritedFacts, InheritedSlice};
 use crate::engine::l5::cross_rules::UnseenCaller;
 use crate::engine::l5::detectors::d65::{
-    RuleKey, TableKey, applied, check_before, checked_by_number, names_field, surely_without,
+    RuleKey, TableKey, applied, applied_as_written, check_before, checked_by_number, names_field,
+    surely_without,
 };
 use crate::engine::l5::finding::{
     ConfidenceEvidence, Evidence, Finding, FindingConfidence, SourceAnchor,
@@ -187,6 +188,8 @@ pub struct PinFact<'a> {
     pub field: &'a str,
     pub writer: &'a Writer,
     pub keys: Vec<RuleKey>,
+    /// Those without the ones that only a link gives ([`applied_as_written`]).
+    keys_as_written: Vec<RuleKey>,
     of: &'a FieldWriters,
 }
 
@@ -217,6 +220,7 @@ impl<'a> PinIndex<'a> {
                         field: &f.field,
                         writer: w,
                         keys: applied(w, &t).into_keys().collect(),
+                        keys_as_written: applied_as_written(w, &t).into_keys().collect(),
                         of: f,
                     });
             }
@@ -690,6 +694,21 @@ fn pinned_atoms<'p>(p: &'p Predicate, out: &mut Vec<&'p str>) {
     }
 }
 
+/// Whether `p` asks for a check that is NOT the one of some `rule.atoms`.
+fn turns_atoms(p: &Predicate) -> bool {
+    match p {
+        Predicate::Field { .. } => false,
+        Predicate::All { children } | Predicate::Any { children } => {
+            children.iter().any(turns_atoms)
+        }
+        Predicate::Not { child } => {
+            let mut atoms = Vec::new();
+            pinned_atoms(child, &mut atoms);
+            !atoms.is_empty()
+        }
+    }
+}
+
 /// One pin over the routines (rules-to-policy spec §2.2). Per routine, as a
 /// fact rule: the applicability and structural `except` skips on its routine
 /// fields; then per write fact (one field it writes), `when` and `except` in
@@ -715,6 +734,7 @@ fn run_pin(
     let mut atoms = Vec::new();
     pinned_atoms(requires, &mut atoms);
     let names = |field: &str| atoms.iter().any(|a| names_field(a, field));
+    let turned = turns_atoms(requires);
     for routine in routines {
         summary.routines_evaluated += 1;
         let base = FieldEvalContext {
@@ -764,8 +784,14 @@ fn run_pin(
                 });
                 evaluate_result(requires, &FieldEvalContext { rule, ..wctx })
             };
+            // A linked check has two texts (ENG-1296): "not `c.seal is empty`" must not take the other one.
+            let keys = if turned {
+                &fact.keys_as_written
+            } else {
+                &fact.keys
+            };
             let mut satisfied = false;
-            for k in &fact.keys {
+            for k in keys {
                 match required(k) {
                     Tristate::True => {
                         satisfied = true;

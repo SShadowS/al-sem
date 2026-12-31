@@ -427,6 +427,36 @@ line says so where it was not asked, or where it answered right.
   (ENG-1316). What a routine does is judged without the apps in `.alpackages` that the project doesn't need, also where one
   has a table of the same name; only the `callers-` questions see their calls.
 
+### Fixed (ENG-1296: a `TestField` that names its record twice)
+
+- `Cask.TestField(Cask.Seal)` is the same check as `Cask.TestField(Seal)`, and so is
+  `Cask.TestField(this.Cask.Seal)`. alsem didn't know that. So `policy check` called a procedure "violated" that makes
+  the check a rule asks for, and d65 could report it.
+- The longer spelling now counts in one shape only: `Cask.TestField(Cask.Seal); Cask.Fill := Amount;`. The write is the
+  very next statement, an assignment to the same record. The record is a parameter, the return value or a local
+  variable, or a table's own `Rec`, and the same record in every build. The check has no second argument and stands
+  under no condition and no `with`. The assigned value is made only of literals, operators, table numbers such as
+  `Database::Cask`, the procedure's own variables, and fields that its own records have in every build. The procedure
+  has no `#if`. The table is of the project itself and has no procedure `TestField` of its own that takes the call, and
+  none of the project's tables has a procedure with the written field's name, because then the assignment calls that
+  procedure.
+- Every other longer check answers as before, "violated" for a rule on `seal is empty`: for example with a second
+  assignment between the check and the write, on a global variable, or where an enum value is assigned. So does each
+  longer check for a rule that has `rule.atoms` under a `not`.
+- d65 no longer reports a write with such a check, so the counts and examples in its other findings on that field can
+  change. It still doesn't count the check when it looks for the rule that most writers follow.
+- `explain` and the text of a d65 finding name the record once for every longer check: `Cask.Seal is empty`, no longer
+  `Cask.Cask.Seal is empty`. A policy that `explain --emit-policy` drafted with the longer text, such as
+  `cask.seal is empty`, matches what it matched before.
+- **Known limit, a wrong all-clear (ENG-1272):** the short form `Cask.TestField(Seal)` is not held to these conditions.
+  It counts for a later write also if the check was made on another record of the table, on another row (`Cask.Next()`
+  stands between), or only in one branch of an `if` or `case`. `policy check` then passes a write that nothing checked,
+  and d65 doesn't report it.
+- **Known limit, too strict (ENG-1272):** "violated" can be wrong for a write that is checked. alsem doesn't count a
+  `TestField` or an `if … then Error` on a page's own `Rec`, a `TestField` without a record's name in a report's data
+  item or in `OnRun`, a `TestField` on the record of a `with`, or the longer form where the write stands in a procedure
+  that is called after the check.
+
 ### Fixed (ENG-1307: a `Rec` or `xRec` that only some builds declare)
 
 - A procedure of a table, a page or an extension of one, or a trigger on a request page, declares `Rec` or `xRec`
@@ -938,8 +968,9 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
   another shape. The price: a stop that surely isn't one, for example `if not Setup.Get() then Error(...)` in
   `OnOpenPage`, leaves the answer open too. A `TestField` does so only on a field that the rule names,
   of the pinned table or of a table that alsem doesn't know.
-- Known limit (ENG-1296): a rule names a check as it is written. So in the procedure itself another spelling of the
-  check doesn't count, for example `Cask.TestField(Cask.Seal)` for a rule on `Seal`: that is "violated", as before.
+- A rule names one kind of check with its condition. So in the procedure itself another kind doesn't count, for example
+  `if Cask.Seal = '' then Error('')` for a rule on `TestField`: that is "violated", as before. For
+  `Cask.TestField(Cask.Seal)` see ENG-1296 above.
 - While an app that the workspace needs isn't loaded, alsem counts such an expression only on a page whose source table
   is of the same app and the same `namespace`, or on a page or report in a file without a `namespace` that uses only
   its own app's tables; elsewhere the answer is then "not judged". It is "not judged" too where the missing app may
