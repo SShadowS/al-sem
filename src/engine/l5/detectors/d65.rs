@@ -58,7 +58,7 @@ use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::anchor_of;
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::engine::l5::rules_index::{FieldWriters, ShownWriter, Writer};
+use crate::engine::l5::rules_index::{FieldWriters, ShownWriter, WriteSite, Writer};
 use crate::program::body::rules::{CmpOp, ConditionAtom, PRule, RuleKind};
 use crate::program::model::workspace::Model;
 
@@ -225,7 +225,9 @@ pub(crate) fn checked_by_number(
     f: &FieldWriters,
     is_it: impl Fn(&RuleKey) -> bool,
 ) -> bool {
-    applied(w, &TableKey::or_by_number(f)).keys().any(is_it)
+    applied_as_written(w, &TableKey::or_by_number(f))
+        .keys()
+        .any(is_it)
 }
 
 /// The atoms of a rule's key on table `t` ([`atom_key`]), sorted.
@@ -318,14 +320,25 @@ fn keys<'a>(rules: impl Iterator<Item = &'a Inh>, t: &TableKey) -> BTreeMap<Rule
 /// The keys `w` applies (module doc, "Applied"), each with an example rule.
 /// `t` is the field's table.
 pub(crate) fn applied<'a>(w: &'a Writer, t: &TableKey) -> BTreeMap<RuleKey, &'a Inh> {
+    applied_in(w, t, |s| &s.linked)
+}
+
+/// [`applied`] without the keys that only a link gives (ENG-1296): `c.seal is empty`, not `seal is empty` too.
+pub(crate) fn applied_as_written<'a>(w: &'a Writer, t: &TableKey) -> BTreeMap<RuleKey, &'a Inh> {
+    applied_in(w, t, |_| &[])
+}
+
+fn applied_in<'a>(
+    w: &'a Writer,
+    t: &TableKey,
+    linked: impl Fn(&'a WriteSite) -> &'a [Inh],
+) -> BTreeMap<RuleKey, &'a Inh> {
+    let at = |s: &'a WriteSite| keys(s.rules.iter().chain(linked(s)), t);
     // Every write: the intersection over the sites.
     let mut sites = w.sites.iter();
-    let mut own = sites
-        .next()
-        .map(|s| keys(s.rules.iter(), t))
-        .unwrap_or_default();
+    let mut own = sites.next().map(at).unwrap_or_default();
     for s in sites {
-        let here = keys(s.rules.iter(), t);
+        let here = at(s);
         own.retain(|k, _| here.contains_key(k));
     }
     // Every known caller: the intersection over the callers.
@@ -420,10 +433,16 @@ impl KeyCount<'_> {
 /// Every key some writer of `f` applies, in key order. d65 reports the
 /// majority keys a writer misses ([`majorities`]); `explain --emit-policy`
 /// pins every majority key, a unanimous one included.
+///
+/// A check that counts only by its link (ENG-1296) makes its writer a follower of a key that has the majority
+/// without it. It never brings one about: other writers with the same long spelling have no link, and they would
+/// be reported for a check that they make.
 pub(crate) fn key_counts(f: &FieldWriters) -> Vec<KeyCount<'_>> {
     let t = TableKey::of(f);
     let n = f.writers.len();
-    let per: Vec<BTreeMap<RuleKey, &Inh>> = f.writers.iter().map(|w| applied(w, &t)).collect();
+    let per: Vec<BTreeMap<RuleKey, &Inh>> = (f.writers.iter())
+        .map(|w| applied_as_written(w, &t))
+        .collect();
     let mut count: BTreeMap<&RuleKey, (Vec<usize>, &Inh)> = BTreeMap::new();
     for (wi, keys) in per.iter().enumerate() {
         for (k, i) in keys {
@@ -432,11 +451,21 @@ pub(crate) fn key_counts(f: &FieldWriters) -> Vec<KeyCount<'_>> {
     }
     count
         .into_iter()
-        .map(|(k, (followers, example))| KeyCount {
-            key: k.clone(),
-            example,
-            missing: (0..n).filter(|wi| !followers.contains(wi)).collect(),
-            followers,
+        .map(|(k, (followers, example))| {
+            let mut c = KeyCount {
+                key: k.clone(),
+                example,
+                missing: (0..n).filter(|wi| !followers.contains(wi)).collect(),
+                followers,
+            };
+            if c.is_majority() {
+                let (linked, missing) = (c.missing.iter())
+                    .partition(|&&wi| applied(&f.writers[wi], &t).contains_key(k));
+                c.missing = missing;
+                c.followers.extend::<Vec<usize>>(linked);
+                c.followers.sort_unstable();
+            }
+            c
         })
         .collect()
 }

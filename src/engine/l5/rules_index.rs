@@ -31,15 +31,18 @@
 //!
 //! Only rules that always stop count: a `MayNotStop` rule is never effective.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l5::cross_rules::{CallerRule, CrossRules, CrossRulesIndex, Inh, UnseenCaller};
-use crate::engine::l5::field_writers::{WriteKind, field_writes};
+use crate::engine::l5::field_writers::{WriteKind, field_key, field_writes};
 use crate::program::body::features::PAnchor;
-use crate::program::body::rules::Stops;
-use crate::program::model::workspace::{Model, table_by_id_preferring_real};
+use crate::program::body::rules::{ConditionAtom, Stops};
+use crate::program::model::role::Role;
+use crate::program::model::workspace::{
+    Model, ModelRoutine, ModelTable, table_by_id_preferring_real,
+};
 
 /// The index: one entry per written field, sorted by table id, then field.
 #[derive(Debug, Default)]
@@ -118,6 +121,9 @@ pub struct WriteSite {
     pub anchor: PAnchor,
     /// The rules in force at the write, before the caller rules.
     pub rules: Vec<Inh>,
+    /// ENG-1296: of `rules`, the routine's own `C.TestField(C.F)` checks that surely are on the row this write
+    /// changes, with `F` as the field's name ([`linked`]).
+    pub linked: Vec<Inh>,
     /// ENG-1243: a check may run before it that is not in `rules`
     /// ([`CrossRules::undecided_check_before`]).
     pub doubt: bool,
@@ -154,6 +160,48 @@ fn anchor_key(a: &PAnchor) -> (&str, u32, u32, u32, u32) {
     )
 }
 
+/// `rule`, a check of routine `r` before its write of `record.written` at `site`, as a check on the plain field, where
+/// it surely is on the row that is written ([`crate::program::body::rules::RuleLink`]). `None` where anything is open.
+/// `table_procedures`: the name of every procedure of a table in the workspace's own app.
+fn linked(
+    rule: &Inh,
+    r: &ModelRoutine,
+    site: &PAnchor,
+    (record, written): (&str, &str),
+    tables: &HashMap<&str, &ModelTable>,
+    table_procedures: &HashSet<String>,
+) -> Option<Inh> {
+    // Its write is on the checked record.
+    let link = rule.rule.link.as_ref()?;
+    // In another build it may be another record.
+    if r.record_varies(Some(record)) {
+        return None;
+    }
+    let table = |name: &str| -> Option<&ModelTable> {
+        let rv = (r.record_variables.iter()).find(|rv| field_key(&rv.name) == field_key(name))?;
+        tables.get(rv.table_id.as_deref()?).copied()
+    };
+    // Not one that the table only may have, or has in some builds: elsewhere the name could be a procedure.
+    let is_field = |(var, name): &(String, String)| {
+        table(var).is_some_and(|t| {
+            (t.fields.iter()).any(|f| !f.conditional && field_key(&f.name) == field_key(name))
+        })
+    };
+    // `C.F := 1` calls a procedure `F` (ENG-1346). Only of its own app's tables is every procedure known here.
+    let sure =
+        table(record)?.app_guid == r.app_guid && !table_procedures.contains(&field_key(written));
+    if !sure || !link.write.holds(site) || !link.reads.iter().all(is_field) {
+        return None;
+    }
+    // The check's own atom is the last: those before it are of earlier checks.
+    let mut out = rule.clone();
+    let Some(ConditionAtom::FieldEmpty { field, .. }) = out.rule.when.last_mut() else {
+        return None;
+    };
+    field.clone_from(&link.field);
+    Some(out)
+}
+
 impl RulesIndex {
     /// Build the index over `model` (see the module doc).
     #[must_use]
@@ -188,8 +236,15 @@ impl RulesIndex {
                 .or_default()
                 .push(i);
         }
+        let table_procedures: HashSet<String> = (routines.iter())
+            .filter(|r| {
+                matches!(r.object_type.as_str(), "Table" | "TableExtension")
+                    && model.routine_role(r) == Role::Primary
+            })
+            .map(|r| field_key(&r.name))
+            .collect();
         // (table id, field) -> stable id -> its writes.
-        type Writes<'m> = BTreeMap<&'m str, Vec<(usize, WriteKind, &'m PAnchor)>>;
+        type Writes<'m> = BTreeMap<&'m str, Vec<(usize, WriteKind, &'m PAnchor, &'m str)>>;
         let mut by_field: BTreeMap<(&str, &str), Writes<'_>> = BTreeMap::new();
         for w in field_writes(model) {
             if !keep(w.table_id, w.field) {
@@ -201,7 +256,7 @@ impl RulesIndex {
                 .or_default()
                 .entry(sid)
                 .or_default()
-                .push((w.routine_ix, w.kind, w.anchor));
+                .push((w.routine_ix, w.kind, w.anchor, w.record));
         }
         let always = |v: Vec<Inh>| -> Vec<Inh> {
             v.into_iter()
@@ -275,12 +330,21 @@ impl RulesIndex {
                 sites.dedup_by(|a, b| a.1 == b.1 && anchor_key(a.2) == anchor_key(b.2));
                 let sites: Vec<WriteSite> = sites
                     .into_iter()
-                    .map(|(row, kind, anchor)| WriteSite {
-                        row,
-                        kind,
-                        anchor: anchor.clone(),
-                        rules: always(cross.effective_at(row, anchor)),
-                        doubt: cross.undecided_check_before(row, anchor, true),
+                    .map(|(row, kind, anchor, record)| {
+                        let rules = always(cross.effective_at(row, anchor));
+                        let own = (rules.iter())
+                            .filter(|i| i.owner == row && i.via.is_empty() && i.trigger.is_none());
+                        let to = (record, field);
+                        let on_it =
+                            |i| linked(i, &routines[row], anchor, to, &tables, &table_procedures);
+                        WriteSite {
+                            row,
+                            kind,
+                            anchor: anchor.clone(),
+                            linked: own.filter_map(on_it).collect(),
+                            rules,
+                            doubt: cross.undecided_check_before(row, anchor, true),
+                        }
                     })
                     .collect();
                 let in_doubt = open.called.is_some()
