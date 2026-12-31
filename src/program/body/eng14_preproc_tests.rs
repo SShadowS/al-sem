@@ -996,6 +996,9 @@ fn eng14_cdo_untrusted_census() {
             }
         }
     }
+    // Counts of a private workspace, one of them pinned in the private store, shown with
+    // `--nocapture` or when the test fails. They stay because `scripts/cdo-before-after
+    // --census` reads them: never copy them into public text.
     println!("ENG14-CENSUS rows with a body: {bodies} (workspace {ws_bodies})");
     for ((in_ws, pi), n) in &by {
         println!(
@@ -1015,15 +1018,15 @@ fn eng14_cdo_untrusted_census() {
         println!("ENG14-CENSUS example {e}");
     }
     assert!(bodies > 0, "the CDO model has bodies");
-    // ENG-80 ratchet (the orchestrator, mantra 7): the per-app untrusted counts, pinned on the
-    // pinned CDO baseline (bc3ccb18) at master 813fbcd5. A rise must be explained before the
-    // pin moves; a drop (ENG-77, ENG-79 landing) re-pins it with intent. Base App: one family
-    // of 6 (`#if` adds an `if` head, ENG-77) plus 3 case groups (ENG-79); System App: 1
-    // (ENG-77); the workspace: `CDO E-Mail::SetSendingMethodAndFromAddress` (ENG-79).
+    // ENG-80 ratchet (the orchestrator, mantra 7): the per-app untrusted counts on the pinned
+    // baseline. A rise must be explained before the pin moves; a drop (ENG-77, ENG-79 landing)
+    // re-pins it with intent. Base App: one family of 6 (`#if` adds an `if` head, ENG-77) plus
+    // 3 case groups (ENG-79); System App: 1 (ENG-77). The workspace's own count is in the
+    // private store.
+    let own = by_app.remove(primary.as_str()).unwrap_or(0);
     let pinned: std::collections::BTreeMap<&str, usize> = [
         ("437dbf0e-84ff-417a-965d-ed2bb9650972", 9),
         ("63ca2fa4-4f03-4f2b-a480-172fef340d3f", 1),
-        ("f4b69b55-c90d-4937-8f53-2742898fa948", 1),
     ]
     .into_iter()
     .collect();
@@ -1031,6 +1034,9 @@ fn eng14_cdo_untrusted_census() {
         by_app, pinned,
         "untrusted routines per app moved: explain the change, then re-pin"
     );
+    // `cdo-before-after` knows a complete census that fails by these first words.
+    let name = "untrusted routines per app moved: workspace";
+    crate::cdo_goldens::check_counts(&ws, &[(name, own)]);
     // ENG-30 (sol r7): the opacity invariant on CDO's final model (the `cdo` profile has no
     // debug assertions, so `attach_program_calls`' own check does not run there). None of the
     // untrusted bodies above holds a `with` (each was read, ENG-1026), so their names are known;

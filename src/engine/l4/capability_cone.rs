@@ -11373,6 +11373,7 @@ codeunit 50100 C
         };
         let mut failures = Vec::new();
         let mut cross_memo_builds = 0;
+        let mut members = (0, 0);
         for mode in ["cross-app", "single-app"] {
             let start = std::time::Instant::now();
             let mut classes = Classes::default();
@@ -11390,58 +11391,25 @@ codeunit 50100 C
                 )
             });
             println!(
-                "{label} ({mode}): {} routines, {} members with arms, {} routines with a conditional row, {} recursive SCCs, {} members, max {}, {}, singleton_scans {}, {:.1?}",
+                "{label} ({mode}): {} routines, {} routines with a conditional row, {} recursive SCCs, max {}, {}, singleton_scans {}, {:.1?}",
                 classes.routines,
-                classes.members_with_arms,
                 classes.conditional_routines,
                 stats.recursive_sccs,
-                stats.recursive_members_emitted,
                 stats.max_recursive_members,
                 classes.line(),
                 stats.singleton_scans,
                 start.elapsed()
             );
             if mode == "cross-app" {
-                // 714 -> 784 on 2026-10-31, measured on the pinned baseline (the
-                // oracle itself agreed at every step). 714 -> 727 at e28ae5be
-                // (G10: `[InternalEvent]` routines are publishers, so their
-                // subscribers join a cycle; the largest SCC 479 -> 492, routines
-                // and SCC count unchanged; 39943661 is 714). 727 -> 784 between
-                // 2a34ae70 and 2efe7b6a: the run lifecycle, `Page.Run(0, Rec)`
-                // lookup pages and the newly bound overloads add edges, and the
-                // cross-app model demands more dependency code (routines 31,646 ->
-                // 33,287, recursive SCCs 67 -> 70, the largest 492 -> 524).
-                // 784 -> 1027 on 2026-11-06 (F1, record operations raise their
-                // table's platform events; the oracle agreed): a subscriber that
-                // writes the table it subscribes to re-raises the event (65
-                // self-loops now), and the cross-app model demands the subscribers
-                // of the table events the workspace raises (routines 33,287 ->
-                // 34,118, recursive SCCs 70 -> 106, the largest 524 -> 650).
-                // 1027 -> 972 on 2026-11-07 (round-2 fix `fix/r2-temp-events`; the
-                // oracle agreed): a table event raised by a provably temporary
-                // record, or with RunTrigger false, no longer enters a subscriber
-                // whose leading guard exits on `Rec.IsTemporary()` / `not
-                // RunTrigger`, so most subscriber self-loops close no cycle any more
-                // (self-loops 65 -> 31, recursive SCCs 106 -> 71, the largest
-                // 650 -> 633, routines 34,118 -> 34,119).
-                // 972 -> 1039 on 2026-11-10 (engine limits wave 2, B6): a report's
-                // SaveAs*/Execute/Print and a query's Open/SaveAs* now run the
-                // object's triggers, which adds call edges. Measured on the
-                // pinned baseline: with `dataset::starts_object` answering no
-                // for those methods and nothing else changed, this count is
-                // exactly 972 again.
-                // 1039 -> 463 on 2026-12-22 (ENG-762): the cone cuts the configured
-                // workflow's arms, which closed the largest SCC (650 -> 68). With the
-                // arms the count is 1039 still, so the input did not move.
-                // A pin fails with the comparisons, never before them: it once hid one.
-                let members = (classes.members_with_arms, stats.recursive_members_emitted);
-                if members != (1039, 463) {
-                    failures.push(format!(
-                        "CDO cross-app recursive members, with the configured arms and without: \
-                         {members:?}, pinned (1039, 463); a different first number means the \
-                         input moved, a different second one that the cut did"
-                    ));
-                }
+                // Pinned below, in the private store. What has moved them: more
+                // publishers (`[InternalEvent]`), the run lifecycle and lookup pages,
+                // table events (a subscriber that writes its own table re-raises the
+                // event, unless its leading guard exits on `Rec.IsTemporary()` / `not
+                // RunTrigger`), and report and query methods that run triggers. The
+                // cone cuts the configured workflow's arms (ENG-762), which close the
+                // largest cycle: when the count with the arms moves, the input did;
+                // when only the one without them does, the cut did.
+                members = (classes.members_with_arms, stats.recursive_members_emitted);
                 // T8' is the only real-code oracle for these classes (T7''s
                 // fixtures reach none of them), so a moved baseline must not drop them
                 // silently. Roots are 0 on CDO, so the root-set build is carried
@@ -11461,26 +11429,39 @@ codeunit 50100 C
             }
         }
         assert!(failures.is_empty(), "\n{}", failures.join("\n"));
-        // #160 step 7b §4.7: the probe counted 25,498 builds cross-app (P5).
-        // Single-app is not asserted: its count was not measured.
+        // After the comparisons, never before them: a pin once hid one.
+        crate::cdo_goldens::check_counts(
+            &ws,
+            &[
+                (
+                    "cone: recursive members with configured arms",
+                    members.0 as usize,
+                ),
+                ("cone: recursive members", members.1 as usize),
+            ],
+        );
+        // #160 step 7b §4.7. Single-app is not asserted: its count was not measured.
         assert!(
             cross_memo_builds > 0,
             "{label}: CDO cross-app built no memo row"
         );
     }
 
-    /// T5's graph: a 479-member cycle M000 -> ... -> M478 -> M000, each member
+    /// The members of T5's cycle.
+    const T5_CYCLE: usize = 600;
+
+    /// T5's graph: a cycle M000 -> M001 -> ... -> M000 of [`T5_CYCLE`] members, each
     /// one distinct write `t/Mi`, plus the chain M000 -> C1 -> C2 -> C3, each
-    /// writing `t/Ck`: 482 tables.
+    /// writing `t/Ck`: three tables more than members.
     fn t5_graph() -> (Vec<TypedEdge>, Vec<String>, Direct) {
         let m = |i: usize| format!("M{i:03}");
-        let mut typed: Vec<TypedEdge> = (0..479)
-            .map(|i| call_edge(&m(i), &m((i + 1) % 479), &format!("cs/{}", m(i))))
+        let mut typed: Vec<TypedEdge> = (0..T5_CYCLE)
+            .map(|i| call_edge(&m(i), &m((i + 1) % T5_CYCLE), &format!("cs/{}", m(i))))
             .collect();
         typed.push(call_edge("M000", "C1", "cs/M000-C1"));
         typed.push(call_edge("C1", "C2", "cs/C1"));
         typed.push(call_edge("C2", "C3", "cs/C2"));
-        let mut nodes: Vec<String> = (0..479).map(m).collect();
+        let mut nodes: Vec<String> = (0..T5_CYCLE).map(m).collect();
         nodes.extend(strs(&["C1", "C2", "C3"]));
         let direct: Direct = nodes
             .iter()
@@ -11616,24 +11597,24 @@ codeunit 50100 C
 
     // -- T5, T6 ---------------------------------------------------------------
 
-    /// §5.6 T5: a 479-member cycle with a successor chain of 3.
+    /// §5.6 T5: a large cycle with a successor chain of 3.
     #[test]
-    fn scc_set_479_cycle_scales() {
+    fn scc_set_large_cycle_scales() {
         let (typed, nodes, direct) = t5_graph();
         let (new, raw, oracle) = derived_and_raw_fold(&typed, &nodes, &direct);
         let mut all: Vec<String> = nodes.iter().map(|n| format!("t/{n}")).collect();
         all.sort();
-        assert_eq!(all.len(), 482);
+        assert_eq!(all.len(), T5_CYCLE + 3);
         for n in nodes.iter().filter(|n| n.starts_with('M')) {
             assert_eq!(
                 new.derived.code_only().writes_tables_of(n),
                 all,
-                "{n}: all 482 tables"
+                "{n}: all tables"
             );
         }
         assert_rows_equal("T5", &new.derived, &oracle);
         assert_eq!(
-            raw.stats.member_walks, 479,
+            raw.stats.member_walks, T5_CYCLE as u64,
             "the oracle's RawOnly composition walks every member"
         );
         assert_eq!(
@@ -11647,7 +11628,7 @@ codeunit 50100 C
         );
         assert_eq!(
             new.stats.scc_set_entries_folded,
-            479 * 482,
+            (T5_CYCLE * (T5_CYCLE + 3)) as u64,
             "one pass per member over one set"
         );
     }
@@ -11731,7 +11712,7 @@ codeunit 50100 C
             ("insert", "table", Some("t/C"), "call", Some("cs/AB")),
             ("publish", "event", Some("e/B"), "call", Some("cs/AB")),
         ];
-        for (label, g, walks) in [("T1", &t1, 2), ("T5", &t5, 479)] {
+        for (label, g, walks) in [("T1", &t1, 2), ("T5", &t5, T5_CYCLE as u64)] {
             let both = run(g, scope_of::both());
             let raw = run(g, scope_of::raw_only());
             if label == "T1" {
@@ -11759,7 +11740,7 @@ codeunit 50100 C
             out.stats.member_walks, 0,
             "compose_cone_over_graph runs a per-member walk under DerivedOnly"
         );
-        assert_eq!(out.stats.recursive_members_emitted, 479);
+        assert_eq!(out.stats.recursive_members_emitted, T5_CYCLE as u64);
     }
 
     /// Plan Review Focus 2: no set for a recursive SCC with no member in

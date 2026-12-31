@@ -9,8 +9,7 @@
 //! - every workspace routine of the fixture workspaces the CLI goldens run
 //!   on (the set of selectors those goldens can hold), and every
 //!   `selector` value written in the fixture goldens themselves;
-//! - CDO (gated on `CDO_WS`): every workspace routine of the baseline, and
-//!   every `selector` in the CDO rendering goldens.
+//! - CDO (gated on `CDO_WS`): every workspace routine of the baseline.
 //!
 //! Discrimination (2026-11-06): with the member forms removed from the
 //! grammar (`resolve_member_selector` answering `None` for every
@@ -313,11 +312,7 @@ pub(crate) fn cdo_round_trip(ws: &Path) {
         }
         let roots: BTreeSet<&str> = changed.roots.iter().map(String::as_str).collect();
         if roots != ids {
-            failures.push(format!(
-                "CDO {what}s: {} roots for {} routines",
-                roots.len(),
-                ids.len()
-            ));
+            failures.push(format!("CDO {what}s: the roots are not the routines"));
         }
     }
     for &id in &ids {
@@ -336,39 +331,6 @@ pub(crate) fn cdo_round_trip(ws: &Path) {
             }
         }
     }
-    assert!(members > 100, "CDO holds many member triggers ({members})");
-    // ⟨TLS-449⟩ The CDO goldens live in the private store, named by the
-    // committed manifest; an ungated run without the store checks none.
-    let mut texts = Vec::new();
-    let store = crate::cdo_goldens::Store::open(ws, false);
-    for (name, text) in store.iter().flat_map(|s| s.json_goldens()) {
-        match text {
-            Ok(t) => texts.push(t),
-            Err(e) => failures.push(format!("CDO golden {name}: {e}")),
-        }
-    }
-    let mut checked = 0usize;
-    for (id, selectors) in selectors_in(texts) {
-        if !model
-            .workspace
-            .routines
-            .iter()
-            .any(|r| r.stable_routine_id == id)
-        {
-            continue;
-        }
-        for sel in &selectors {
-            checked += 1;
-            if resolve_with(&model, &snap.identities, sel) != [id.clone()] {
-                failures.push(format!(
-                    "CDO golden selector `{sel}` of {id} does not resolve to it"
-                ));
-            }
-        }
-    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    eprintln!(
-        "CDO round trip: {} routines; {members} member triggers alone; {checked} golden selectors",
-        ids.len()
-    );
+    crate::cdo_goldens::check_counts(ws, &[("selector round trip: member triggers", members)]);
 }

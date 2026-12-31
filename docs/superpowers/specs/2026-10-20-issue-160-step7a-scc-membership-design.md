@@ -506,11 +506,11 @@ literal set catches it).
 Synthetic `TypedEdge` graphs (the `graph_of` / `call_edge` helpers of
 `cone_derived::tests`, `cone_derived.rs:912-944`, moved to a shared test helper):
 
-- **T5 `scc_set_479_cycle_scales`:** a 479-member cycle, each member one distinct
-  direct write, plus one successor chain of 3. Asserts: every member's row has all 482
+- **T5 `scc_set_large_cycle_scales`:** a 600-member cycle, each member one distinct
+  direct write, plus one successor chain of 3. Asserts: every member's row has all 603
   tables; `stats.member_walks == 0`; `stats.scc_sets_borrowed + scc_sets_built == 1`;
-  `stats.scc_set_entries_folded == 479 * 482` (linear: one pass per member over one
-  set); rows equal the oracle, whose `member_walks == 479`.
+  `stats.scc_set_entries_folded == 600 * 603` (linear: one pass per member over one
+  set); rows equal the oracle, whose `member_walks == 600`.
   **Break:** route `DerivedOnly` through the walk (call `inherited_facts_by_bfs` and fold
   its picks) → `member_walks == 0` fails.
 - **T6 `scc_set_chain_and_fan_out`:** (a) chain: 20 two-member SCCs in a line, each
@@ -526,7 +526,7 @@ Synthetic `TypedEdge` graphs (the `graph_of` / `call_edge` helpers of
 
 Over the production entry `compose_cone_over_graph`:
 - **Derived:** on T5's graph under `ConeOutput::DerivedOnly`,
-  `outcome.stats.member_walks == 0` and `recursive_members_emitted == 479`.
+  `outcome.stats.member_walks == 0` and `recursive_members_emitted == 600`.
   **Break:** make `compose_cone_over_graph` pass `PerMemberWalk` → `member_walks == 0`
   fails. This is the test that fails if the production call site stops using the new
   path while every oracle stays green.
@@ -540,7 +540,7 @@ Over the production entry `compose_cone_over_graph`:
   `:2013-2066`), and `sort_inherited` orders by `op|kind|…`
   (`:1681-1702`), so `insert` precedes `publish`. Also, for every member of T1 and T5,
   `Both`'s raw `Vec` equals `RawOnly`'s field for field, and `member_walks` is 2 (T1)
-  and 479 (T5) under both modes. And `Both`'s derived rows equal DerivedOnly's.
+  and 600 (T5) under both modes. And `Both`'s derived rows equal DerivedOnly's.
   **Break:** in `emit_picks`, return the retagged picks without `sort_inherited`
   (`:2107`) → the walk count is unchanged, A's raw order becomes `[e/B, t/C]` → the
   literal raw assertion fails.
@@ -738,7 +738,7 @@ roots, whose set 7a must build, and about noise.
 | A7a.6 | Retained bytes bounded | restated (amendment 7A-2): `context.cone_derived` + `context.summaries` bytes, head ≤ parent, one `ALSEM_RETAINED_CENSUS=1` run per side (§8 part 1) |
 | A7a.7 | `fold_row` / `bfs.fold` in or out | OUT (D7a-2, §4.4); `bfs.fold` reported per side, no bound |
 | A7a.8 | Derived-row oracle on r0, gap, r4, CDO | T7 (r0 = r4's corpus, cross-app dirs; gap deviation stated), T8 |
-| A7a.9 | Scaling fixtures: chain, fan-out, 479-SCC, guard-heavy, producer blow-up | T6 (chain, fan-out), T5 (479), T4 (guard-heavy), T3b (producer blow-up); plus T3 (members differ), T11 (emission filter) |
+| A7a.9 | Scaling fixtures: chain, fan-out, large SCC, guard-heavy, producer blow-up | T6 (chain, fan-out), T5 (large SCC), T4 (guard-heavy), T3b (producer blow-up); plus T3 (members differ), T11 (emission filter) |
 | A7a.10 | Stop rule from the SCC distribution | §6 (Cone-SCC census, S1-S3, same host and session), read before switch code |
 | A7a.11 | M3 decided | §4.6: deferred to step 6, with reasons |
 | A7a.12 | E14 CDO ratchets | `scripts/cdo-gate "$WS"` green, T8 included |

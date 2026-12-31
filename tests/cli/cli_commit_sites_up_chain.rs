@@ -370,43 +370,60 @@ fn a_site_beyond_the_depth_bound_makes_the_counts_a_lower_bound() {
 }
 
 /// The reported case on the CDO baseline (skipped unless `CDO_WS` names it;
-/// run by `output_cdo::cdo_run_report_id_lists_calc_sales_disc_commits`, the
-/// module `scripts/cdo-gate` runs): from `RunReportID`, `CalcSalesDisc`'s own
-/// `Commit()` (in table "CDO File") and the COMMIT beyond `Sales-Calc.
-/// Discount::OnRun` (entered just before it) are rows beside the nearer one in
-/// codeunit "CDO E-Mail Template Management". Before the fix only the nearer
-/// one was.
-pub(crate) fn cdo_run_report_id_lists_calc_sales_disc_commits() {
+/// run by `output_cdo::cdo_far_commit_sites_are_listed`, the module
+/// `scripts/cdo-gate` runs): a `Commit()` further down the call chain and one
+/// inside a dependency are rows beside the nearest one. Before the fix only the
+/// nearest was. The routine asked and the places are in the private case file
+/// `commit-sites`: `routine <selector>`, `commit <object> <procedure>` (its first
+/// `Commit()`), `place <text>`.
+pub(crate) fn cdo_far_commit_sites_are_listed() {
     let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
         return;
     };
+    let rows = crate::cdo_goldens::cases(&ws, "commit-sites");
+    let Some((asked, wanted)) = rows.as_ref().and_then(|r| r.split_first()) else {
+        crate::output_cdo::release_cdo_server("cdo_far_commit_sites_are_listed");
+        return;
+    };
+    let has = |kind: &str| wanted.iter().any(|r| r[0].expose() == kind);
+    let whole = asked.len() == 2 && asked[0].expose() == "routine" && has("commit") && has("place");
+    if !whole {
+        crate::output_cdo::release_cdo_server("cdo_far_commit_sites_are_listed");
+        panic!("commit-sites: not a `routine` row first, then `commit` and `place` rows");
+    }
+    let routine = asked[1].expose();
     // TLS-75: asked of the CDO server `output_cdo`'s tests share (one model).
     let r = crate::output_cdo::with_cdo_server(&ws, |s| {
         s.call(
             9200,
             "alsem_prove",
-            serde_json::json!({"routine": "CDO E-Mail Handler::RunReportID", "question": "may-commit", "format": "json"}),
+            serde_json::json!({"routine": routine, "question": "may-commit", "format": "json"}),
         )
     });
     // Read the bytes first: the last release ends the server and deletes its output
     // folder, where a long answer is spilled (review TLS-75, sol).
-    let (stdout, stderr, exit) = crate::mcp_server::cli_bytes(&crate::mcp_server::envelope(&r));
-    crate::output_cdo::release_cdo_server("cdo_run_report_id_lists_calc_sales_disc_commits");
-    assert_eq!(exit, 0, "prove: {}", String::from_utf8_lossy(&stderr));
-    let places = places_of(&serde_json::from_slice(&stdout).expect("prove JSON"));
-    let commit = |object, procedure| {
-        let place = crate::output_cdo::cdo_first_commit(&ws, object, procedure);
-        format!("ws:{place}")
-    };
-    for want in [
-        commit("table \"CDO File\"", "CalcSalesDisc"),
-        commit(
-            "codeunit \"CDO E-Mail Template Management\"",
-            "PrintDocuments",
-        ),
-        "beyond Codeunit Sales-Calc. Discount::OnRun".to_string(),
-    ] {
-        assert!(places.contains(&want), "{want} missing: {places:?}");
+    let (stdout, _, exit) = crate::mcp_server::cli_bytes(&crate::mcp_server::envelope(&r));
+    crate::output_cdo::release_cdo_server("cdo_far_commit_sites_are_listed");
+    // Its stderr names the routine asked, a row of the private case file.
+    assert_eq!(exit, 0, "commit-sites, row 1: prove failed");
+    let doc: Value = serde_json::from_slice(&stdout).expect("prove JSON");
+    // Before `places_of`, whose message prints the whole answer.
+    assert!(
+        doc["payload"]["result"]["answer"] == "yes",
+        "commit-sites, row 1: the answer is not `yes`"
+    );
+    let places = places_of(&doc);
+    for (i, row) in wanted.iter().enumerate() {
+        let at = format!("commit-sites, row {}", i + 2);
+        let want = match row.iter().map(|f| f.expose()).collect::<Vec<_>>()[..] {
+            ["commit", object, procedure] => {
+                let place = crate::output_cdo::cdo_first_commit(&ws, object, procedure);
+                format!("ws:{place}")
+            }
+            ["place", text] => text.to_string(),
+            _ => panic!("{at}: neither a commit nor a place"),
+        };
+        assert!(places.contains(&want), "{at}: missing");
     }
 }
 

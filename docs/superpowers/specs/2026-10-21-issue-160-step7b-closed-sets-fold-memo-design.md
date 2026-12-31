@@ -308,7 +308,7 @@ over the emitted members that read a set. Its doc is reworded from "folded" to "
 the members' rows cover (each member reads the SCC's set row once)". Its census name
 `set_entries=` is unchanged. The three tests that pin it stay unchanged and green:
 - 7a T3b `== 8` (`capability_cone.rs:7332`);
-- 7a T5 `479 * 482` (`:7378`);
+- 7a T5 `600 * 603` (`:7378`);
 - `census_cone_scc_line_counts_the_recursive_sccs` `set_entries=18`
   (`tests/cli/cli_build_counters.rs:785`).
 The once-per-SCC work is a new counter, `scc_set_folds` (§4.8).
@@ -407,7 +407,7 @@ opus M5):
 | its direct caller 7a T10 `compose_stats_counts_scc_shapes` (`:6984`, call at `:6994-7000`, passes `RecursiveMembership::PerScc`) | one `DerivedOnly` compose, `ComposeStats` assertions | drops the `PerScc` argument; its assertions are unchanged (sol S1-8) |
 | `compose_model(…, how)` (`:6751`), used only by `both_paths_model` | takes `RecursiveMembership` | loses `how`; takes `ConeOutput` only (sol S1-8) |
 | `both_paths` (`:6671`): (`PerScc`, `PerMemberWalk`), both `DerivedOnly` | new vs old | renamed `derived_and_raw_fold`: returns the `DerivedOnly` outcome, the `RawOnly` outcome, and the raw-fold oracle store (`raw ∪ direct` per routine, via `fold_routine`) |
-| its callers: 7a T1 `scc_set_rows_hand_stated` (`:6726`), T11 `scc_set_skips_members_outside_nodes` (`:6958`), T2 `scc_set_root_and_self_loop` (`:7287`), T5 `scc_set_479_cycle_scales` (`:7359`), T6 `scc_set_chain_and_fan_out` (`:7407`, `:7429`), `scc_set_none_for_an_scc_with_no_emitted_member` (`:7499`) | hand-stated rows + `assert_rows_equal(new, old)` | hand-stated rows unchanged; `assert_rows_equal(new, raw_fold)`. T5's `old.stats.member_walks == 479` becomes `raw.stats.member_walks == 479` (RawOnly walks every member), so the assertion is kept, not dropped |
+| its callers: 7a T1 `scc_set_rows_hand_stated` (`:6726`), T11 `scc_set_skips_members_outside_nodes` (`:6958`), T2 `scc_set_root_and_self_loop` (`:7287`), T5 `scc_set_large_cycle_scales` (`:7359`), T6 `scc_set_chain_and_fan_out` (`:7407`, `:7429`), `scc_set_none_for_an_scc_with_no_emitted_member` (`:7499`) | hand-stated rows + `assert_rows_equal(new, old)` | hand-stated rows unchanged; `assert_rows_equal(new, raw_fold)`. T5's `old.stats.member_walks == 600` becomes `raw.stats.member_walks == 600` (RawOnly walks every member), so the assertion is kept, not dropped |
 | `both_paths_model` (`:6769`) | same over a model | same change over `det_cone_inputs(m)` |
 | its callers: 7a T3 `scc_set_keeps_own_entries_per_member` (`:6852`), T4 `scc_set_carries_guarded_successor_entries` (`:6920`), T3b `scc_set_own_entries_scale` (`:7318`) | precondition asserts on `new.pd_solution`, rows, new vs old | unchanged preconditions and rows; oracle = raw fold |
 | `check_model` (`:7066`), used by T7/T8 | new vs old | becomes T7'/T8' above (`DerivedOnly` vs streamed raw fold) |
