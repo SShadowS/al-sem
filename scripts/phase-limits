@@ -4,9 +4,9 @@
 # THE LIMITS ARE FIXED, never worked out from the last runs: a slowdown would become the new
 # normal after a few of them. Raising one needs its reason in the commit text.
 # Set on 2026-12-30, each to about 1.5 times the median of earlier runs; a phase of a few
-# seconds gets some seconds more. `build` has no earlier runs in its present order: a build
-# with nothing kept took 677 s, a landing's is reckoned at about 550 s. After three landings,
-# set it to 1.25 times their median; if landings build from nothing, not below such a build.
+# seconds gets some seconds more. `build` must hold for a build with nothing kept too (677 and
+# 684 s; a new toolchain or Cargo.lock causes one). The landings that kept the outside
+# libraries took 334 to 608 s, a presubmit in a second worktree 656 s.
 # A line is `<machine> <phase> <seconds>`: the machine is its KRAKEN_TARGET, the phase a
 # `<phase>.status` of cdo-gate's log folder, or `land-<step>` for a step of scripts/land.
 # `land-gh-ci` counts from the dispatch, GitHub's own queue included. land's total is left out

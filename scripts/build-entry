@@ -363,7 +363,8 @@ heal_release() {
 }
 # heal_lease <who>: the holder still holds this entry's heal locks, or the entry
 # stops (exit 2, r2 sol): a peer may have reset the folders since. Its in-flight
-# record stays, so the next check resets them. Called after the check, before each
+# record, if it has one then (cdo-gate only around a build), stays, so the next
+# check resets them. Called after the check, before each
 # cdo-gate phase and check-goldens run, and at the end (heal_done).
 heal_lease() {
     [ -n "$heal_holder" ] || return 0

@@ -2181,6 +2181,12 @@ All of these are in 3.1.0 too.
   machine in the new `scripts/phase-limits`, and `land` repeats it in its last PASS line. It is a warning, not a failure:
   a busy machine can cause it too. The speed check's waits for a free machine don't count, and a phase that failed, was
   skipped or that the host slept through isn't judged. `land` judges its GitHub run the same way.
+- A `cdo-gate` run that is stopped after its build no longer costs the next run a full build (about 11 minutes). The note
+  "a build runs here", which makes the next run throw the build folder away when it is left behind, now goes when the
+  build has ended well, not at the end of the run. A phase that has to build again writes a note of its own for that time;
+  when that build, or the listing of the test programs, fails, the note stays and the next run builds everything.
+- `cdo-gate --only ... --dry-run` prints the build commands that the run really uses. In a small container these are up to
+  three, one after another; it used to print one command that starts two large compilers at once there.
 
 ### Changed (TLS-512: the GitHub workflows build with one named grammar commit)
 
