@@ -13,9 +13,9 @@
 //! The encoding is the [`Classify`] trait, implemented for every type by
 //! exhaustive destructuring with no `..`: a new field is a compile error until
 //! its author hashes it here or adds it to [`EXCLUDED`] and bumps
-//! [`DECL_PROJECTION_VERSION`]. Serde attributes play no part, and neither does
-//! the LSP's `DefSurface` (a different question, and it leaves out fields the
-//! resolver reads).
+//! [`DECL_PROJECTION_VERSION`]. Serde attributes play no part. The LSP's
+//! `DefSurface` uses this encoding for part of its own hash; what it leaves out
+//! stands there with the reason.
 
 use al_syntax::ir::{AlFile, ObjectKind};
 

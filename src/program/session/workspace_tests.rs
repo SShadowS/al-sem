@@ -1640,6 +1640,40 @@ fn a_second_object_of_a_bases_name_follows_the_package(mode: MemoryMode) {
     }
 }
 
+/// ENG-1344: `ObsoleteState` and `Access` alone say which of two tables of a name the other files
+/// mean. Those files don't change.
+///
+/// DISCRIMINATION: `obsolete_gone` or `internal` left out of the object's projection fails.
+fn a_hidden_table_of_a_shared_name_follows_the_property(mode: MemoryMode) {
+    let table = |id: u32, property: &str| {
+        format!(
+            "table {id} Crate\n{{\n    {property}\n    fields {{ field(1; K; Integer) {{ }} }}\n    procedure Stamp() begin end;\n}}\n"
+        )
+    };
+    let user = "codeunit 50171 Use\n{\n    procedure Go()\n    var\n        R: Record Crate;\n    begin\n        R.Stamp();\n    end;\n}\n";
+    let ws = Ws::new(&[
+        ("Crate.Table.al", &table(50170, "")),
+        ("Use.Codeunit.al", user),
+    ]);
+    ws.write_dep(&[
+        ("src/DepLib.Codeunit.al", DEP_LIB),
+        ("src/Crate.Table.al", &table(70030, "")),
+    ]);
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    for property in [
+        "ObsoleteState = Removed;",
+        "ObsoleteState = Pending;",
+        "ObsoleteState = Moved;",
+        "Access = Internal;",
+        "",
+    ] {
+        ws.write("Crate.Table.al", &table(50170, property));
+        let r = refresh_and_compare(&mut s, &ws, property);
+        assert_eq!(r.class, ChangeClass::Declaration, "{property}");
+    }
+}
+
 /// ENG-1302: our code names an object of an app that it reaches only through another. That is surely the
 /// one meant while every dependency is loaded, so the package of one that has nothing to do with it,
 /// removed and put back, changes what our unchanged file runs.
@@ -3942,6 +3976,7 @@ in_both_modes!(
     extension_added_and_removed,
     name_collision_introduced_and_removed,
     a_second_object_of_a_bases_name_follows_the_package,
+    a_hidden_table_of_a_shared_name_follows_the_property,
     a_run_by_namespace_follows_a_package_that_goes_and_comes,
     a_shared_base_name_in_a_dependency_keeps_its_record,
     dependency_dispatch_over_a_workspace_enum,

@@ -45,7 +45,7 @@
 //! 7. `table_no`
 //! 8. `page_controls` (document order)
 //! 9. `fields` (document order)
-//! 10. `dataitems` (document order)
+//! 10. `dataitems` (document order), as part of `dataset`
 //! 11. `parse_incomplete` (file-level parse-health flag)
 //! 22. `name`, RAW-cased (see "LSP-surface additions" below — added
 //!     alongside item 2's lowercased form, not instead of it)
@@ -65,6 +65,12 @@
 //!     (ENG-312: another file's "never called" hint reads it): the names, and the object's
 //!     own facts that decide what each may mean. No position: an edit above them stays
 //!     rung 1.
+//! 30. per object, last (ENG-1344), a digest of items 5, 8 to 10, 14 and 24 and of every
+//!     fact of the object and its routines that no other item holds, such as
+//!     `ObsoleteState = Removed`, by which another file's name means another table.
+//!     `write_other_facts` lists them all, so a new field cannot be forgotten.
+//! 31. last of all (ENG-1344), whether an object of the file is not read because `#if` cuts
+//!     its header (other files' "never called" hints read it).
 //!
 //! Then, for each routine of that object, in `RoutineNodeId` order (sorted by
 //! `(name_lc, enclosing_member_lc, params_count, sig_fp)` — audit §4 item 3's
@@ -108,14 +114,10 @@
 //! `decl.origin`/`decl.name_origin` (any span/position — body-extent-only,
 //! never resolution-outcome-relevant), `tier` (structurally invariant per
 //! file), every ABI-only `RoutineNode` field (always absent for a source
-//! file), `abi_overload_collapsed`/`source_overload_aliased` (derived,
-//! redundant with `params`), `returns_vary` (derived from the copies' return
-//! types), and "enum values" (verified NOT a real resolver
-//! read — audit §2.3). `RoutineNode::source_unit` (issue #103) is excluded
-//! too: it is a per-build file index, always `None` out of `extract_nodes`.
-//! `RoutineNode::publisher_isolated` is excluded as well: no resolution and
-//! no LSP display reads it (only the callers' questions of `alsem prove`,
-//! which build their own graph per revision). Also excluded, not from the audit but by the same
+//! file) and the names of an enum's values (verified NOT a real resolver
+//! read — audit §2.3; which codeunits a closed enum's values name is in item 30).
+//! `write_other_facts` lists every other field left out, with the reason. Also
+//! excluded, not from the audit but by the same
 //! reasoning: a parameter's declared NAME (only its `ty`/`by_ref` feed
 //! arg-type dispatch).
 //!
@@ -148,10 +150,10 @@ use al_syntax::IdentifierFoldExt;
 use al_syntax::ir::ObjectKind;
 use blake3::Hasher;
 
-use crate::program::node_extract::{
-    DataitemNode, FieldNode, ObjectRef, PageControlKind, PageControlNode,
-};
-use crate::program::resolve::event::{ParsedSubscriberArgs, PublisherKind};
+use crate::program::node_extract::{ObjectNamespaces, ObjectRef};
+use crate::program::resolve::decl_surface::{RoutineMeta, params_vary};
+use crate::program::resolve::event::PublisherKind;
+use crate::program::session::classify::{Classify, ProjectionHasher};
 use crate::program::{
     Access, AppRef, ObjKey, ObjectNode, ObjectNodeId, RoutineNode, RoutineNodeId, extract_nodes,
 };
@@ -162,18 +164,10 @@ use crate::snapshot::ParsedFile;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DefSurface(pub [u8; 32]);
 
-/// One routine's raw per-parameter dispatch data plus the routine-level
-/// parse-health flag — read directly from `RoutineDecl` (which `RoutineNode`
-/// does not carry either of), mirroring the audit's §3.2 finding.
-struct RoutineRaw {
-    /// `(declared type text, by-ref flag)` per parameter, declaration order.
-    params: Vec<(Option<String>, bool)>,
-    parse_incomplete: bool,
-}
-
+/// One routine: its node, and what the resolver reads of its declaration beside it.
 struct RoutineEntry {
     node: RoutineNode,
-    raw: RoutineRaw,
+    meta: RoutineMeta,
 }
 
 /// Compute the definition-surface fingerprint of one parsed file.
@@ -217,15 +211,9 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
             let node = routine_iter.next().expect(
                 "extract_nodes pushes exactly one RoutineNode per routine, unconditionally",
             );
-            let raw = RoutineRaw {
-                params: r_ir
-                    .params
-                    .iter()
-                    .map(|p| (p.ty.as_deref().map(str::to_string), p.by_ref))
-                    .collect(),
-                parse_incomplete: r_ir.parse_incomplete,
-            };
-            routines.push(RoutineEntry { node, raw });
+            let mut meta = RoutineMeta::from_decl(r_ir, "");
+            meta.params_vary = params_vary(&pf.file, r_ir);
+            routines.push(RoutineEntry { node, meta });
         }
         objects.push((object, routines, obj_ir));
     }
@@ -245,23 +233,26 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
         write_opt_str(h, &obj.extends_target); // 4
         write_list(h, &obj.extends_some_builds, |h, b| write_str(h, b)); // 4 (cont'd)
         write_bool(h, obj.namespaces.is_some()); // 4 (cont'd)
-        if let Some(n) = &obj.namespaces {
-            write_opt_str(h, &n.own);
-            write_opt_str(h, &n.with_the_file);
-            write_opt_str(h, &n.extends);
-            write_list(h, &n.other_names, |h, o| write_str(h, o));
-            write_bool(h, n.seen_in_some_builds);
+        if let Some(ObjectNamespaces {
+            own,
+            with_the_file,
+            extends,
+            other_names,
+            seen_in_some_builds,
+            rivals: _, // set by the build of the graph, from the other objects
+        }) = obj.namespaces.as_deref()
+        {
+            write_opt_str(h, own);
+            write_opt_str(h, with_the_file);
+            write_opt_str(h, extends);
+            write_list(h, other_names, |h, o| write_str(h, o));
+            write_bool(h, *seen_in_some_builds);
         }
-        write_list(h, &obj.implements, write_iface_ref); // 5
         write_opt_object_ref(h, &obj.source_table); // 6
         write_bool(h, obj.source_table_temporary); // 6 (cont'd)
         write_opt_object_ref(h, &obj.table_no); // 7
-        write_list(h, &obj.page_controls, write_page_control); // 8
-        write_list(h, &obj.fields, write_field); // 9
-        write_list(h, &obj.dataitems, write_dataitem); // 10
         write_bool(h, obj.parse_incomplete); // 11
         write_str(h, &obj.name); // 22 (LSP-surface addition — see module doc)
-        write_list(h, &obj.interface_bases, write_iface_ref); // 24
         write_bool(h, ir.conditional); // 25 (ENG-268: an `#if`-arm wrap or unwrap takes rung 2)
         write_list(h, &obj.presence, |h, (s, v)| {
             // 28 (ENG-652)
@@ -273,18 +264,17 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
         write_list(h, routines, |h, entry| {
             write_routine_identity(h, &entry.node.id); // 12
             write_tag(h, access_tag(entry.node.access)); // 13
-            write_list(h, &entry.node.event_subscribers, write_subscriber); // 14
             write_bool(h, entry.node.subscriber_instance_manual); // 15
             write_opt_publisher_kind(h, &entry.node.publisher_kind); // 16
             write_opt_bool(h, entry.node.include_sender); // 17
             write_opt_str(h, &entry.node.return_type); // 18
             write_str(h, &entry.node.param_sig_key); // 19
-            write_list(h, &entry.raw.params, |h, (ty, by_ref)| {
+            write_list(h, &entry.meta.params, |h, p| {
                 // 20
-                write_opt_str(h, ty);
-                write_bool(h, *by_ref);
+                write_opt_str(h, &p.ty);
+                write_bool(h, p.by_ref);
             });
-            write_bool(h, entry.raw.parse_incomplete); // 21
+            write_bool(h, entry.meta.parse_incomplete); // 21
             write_bool(h, entry.node.is_trigger); // 23 (LSP-surface addition — see module doc)
             write_list(h, &entry.node.preproc_context, |h, (s, v)| {
                 // 26 (ENG-651)
@@ -292,11 +282,125 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
                 write_bool(h, *v);
             });
         });
+        write_other_facts(h, obj, routines); // 5, 8 to 10, 14, 24 and 30
     });
     // 27 (ENG-651): whether the file sets symbols itself.
     write_bool(&mut h, crate::program::build::sets_own_symbols(&pf.text));
+    // 31 (ENG-1344): whether an object of the file is not read, since `#if` cuts its header.
+    write_bool(
+        &mut h,
+        (pf.file.recovery).is_some_and(|r| r.cut_header.is_some()),
+    );
 
     DefSurface(*h.finalize().as_bytes())
+}
+
+/// Item 30: the facts of an object and its routines that the other items do not hold. No `..`
+/// here: a new field of a node does not compile until it is hashed, or stands under "Left out"
+/// with the reason.
+fn write_other_facts(h: &mut Hasher, obj: &ObjectNode, routines: &[RoutineEntry]) {
+    let mut other = ProjectionHasher::with_domain(b"al-sem-def-surface");
+    let p = &mut other;
+    let ObjectNode {
+        // In items 1 to 4, 6, 7, 11, 22 and 28.
+        id: _,
+        name: _,
+        declared_id: _,
+        extends_target: _,
+        extends_some_builds: _,
+        namespaces: _,
+        source_table: _,
+        source_table_temporary: _,
+        table_no: _,
+        parse_incomplete: _,
+        presence: _,
+        // Left out: one value for the whole file.
+        tier: _,
+        // Left out: always `false` from source.
+        symbol_internal: _,
+        // Left out: only `alsem`'s own answers read it, over a graph of their own. It holds
+        // calls in code, so a body edit would take rung 2.
+        page_ui: _,
+        implements,
+        interface_bases,
+        source_table_unknown,
+        page_controls,
+        fields,
+        // Left out: `dataset` holds each name and table (the lowerer reads both by one rule).
+        dataitems: _,
+        query_columns,
+        dataset,
+        protected_vars,
+        closed_enum,
+        internal,
+        enum_impls,
+        lookup_pages,
+        obsolete_gone,
+    } = obj;
+    implements.classify(p); // 5
+    interface_bases.classify(p); // 24
+    source_table_unknown.classify(p);
+    page_controls.classify(p); // 8
+    fields.classify(p); // 9
+    query_columns.classify(p);
+    dataset.classify(p); // 10
+    protected_vars.classify(p);
+    closed_enum.classify(p);
+    internal.classify(p);
+    enum_impls.classify(p);
+    lookup_pages.classify(p);
+    obsolete_gone.classify(p);
+    for RoutineEntry { node, meta } in routines {
+        let RoutineNode {
+            // In items 12, 13, 15 to 19, 23 and 26.
+            id: _,
+            access: _,
+            subscriber_instance_manual: _,
+            publisher_kind: _,
+            include_sender: _,
+            return_type: _,
+            param_sig_key: _,
+            is_trigger: _,
+            preproc_context: _,
+            // Left out: one value for the whole file.
+            tier: _,
+            // Left out: only `alsem`'s own answers read it.
+            publisher_isolated: _,
+            // Left out: never set from source.
+            abi_routine_kind: _,
+            abi_event_kind: _,
+            abi_overload_collapsed: _,
+            abi_params: _,
+            abi_method_id: _,
+            return_type_id: _,
+            // Left out: the build of the graph sets them, from the copies hashed here.
+            source_overload_aliased: _,
+            returns_vary: _,
+            source_unit: _,
+            name,
+            event_subscribers,
+        } = node;
+        name.classify(p);
+        event_subscribers.classify(p); // 14
+        let RoutineMeta {
+            // In items 12 (the member's name folded), 20 and 21, and `name` above.
+            name: _,
+            enclosing_member: _,
+            params: _,
+            parse_incomplete: _,
+            // Left out: positions, and the file itself.
+            origin: _,
+            name_origin: _,
+            virtual_path: _,
+            method_id,
+            try_function,
+            params_vary,
+        } = meta;
+        method_id.classify(p);
+        try_function.classify(p);
+        params_vary.classify(p);
+    }
+    h.update(&other.finish_bytes());
 }
 
 /// Item 29: every fact of the file [`crate::program::expression_calls`] reads that the
@@ -361,14 +465,6 @@ fn write_u64(h: &mut Hasher, v: u64) {
 
 fn write_i64(h: &mut Hasher, v: i64) {
     h.update(&v.to_le_bytes());
-}
-
-/// An interface reference: its name and (ENG-152) its app, so a changed
-/// qualifier is a changed surface.
-fn write_iface_ref(h: &mut Hasher, r: &crate::program::node_extract::InterfaceRef) {
-    write_str(h, &r.name);
-    write_opt_str(h, &r.app);
-    write_bool(h, r.inferred);
 }
 
 fn write_str(h: &mut Hasher, s: &str) {
@@ -493,33 +589,6 @@ fn write_opt_object_ref(h: &mut Hasher, r: &Option<ObjectRef>) {
     }
 }
 
-fn page_control_kind_tag(k: PageControlKind) -> u8 {
-    match k {
-        PageControlKind::Part => 0,
-        PageControlKind::SystemPart => 1,
-        PageControlKind::UserControl => 2,
-        PageControlKind::VisibleOverride => 3,
-    }
-}
-
-fn write_page_control(h: &mut Hasher, pc: &PageControlNode) {
-    write_str(h, &pc.name_lc);
-    write_tag(h, page_control_kind_tag(pc.kind));
-    write_object_ref(h, &pc.target);
-    write_tag(h, u8::from(pc.hidden));
-}
-
-fn write_field(h: &mut Hasher, f: &FieldNode) {
-    write_str(h, &f.name_lc);
-    write_str(h, &f.type_text);
-}
-
-fn write_dataitem(h: &mut Hasher, d: &DataitemNode) {
-    write_str(h, &d.name_lc);
-    write_str(h, &d.name);
-    write_object_ref(h, &d.source_table);
-}
-
 fn access_tag(a: Access) -> u8 {
     match a {
         Access::Public => 0,
@@ -547,22 +616,6 @@ fn write_opt_publisher_kind(h: &mut Hasher, k: &Option<PublisherKind>) {
         }
         None => write_tag(h, 0),
     }
-}
-
-fn write_subscriber(h: &mut Hasher, s: &ParsedSubscriberArgs) {
-    write_str(h, &s.publisher_object_type);
-    write_str(h, &s.publisher_name);
-    match s.publisher_id {
-        Some(n) => {
-            write_tag(h, 1);
-            write_i64(h, n);
-        }
-        None => write_tag(h, 0),
-    }
-    write_str(h, &s.event_name);
-    write_opt_str(h, &s.element);
-    write_bool(h, s.skip_on_missing_license);
-    write_bool(h, s.skip_on_missing_permission);
 }
 
 // ---------------------------------------------------------------------------
@@ -698,6 +751,171 @@ mod tests {
                 .replace("#endif", "// end");
             assert_ne!(&fp(&every), one_arm, "{w}");
         }
+    }
+
+    /// ENG-1344: each fact of items 30 and 31, changed alone, takes rung 2.
+    /// Break: any one of its lines out fails its row, and no other.
+    #[test]
+    fn each_other_fact_changes_fingerprint() {
+        let table = |inner: &str| format!("table 50100 T\n{{\n{inner}\n}}\n");
+        let field = |rest: &str| table(&format!("fields {{ {rest} }}"));
+        let code = |inner: &str| format!("codeunit 50100 C\n{{\n{inner}\n}}\n");
+        let kind = |head: &str, to: &str| {
+            format!(
+                "enum 50100 E implements I\n{{\n{head}\nvalue(0; A) {{ Implementation = I = {to}; }}\n}}\n"
+            )
+        };
+        let rows: Vec<(&str, String, String)> = vec![
+            (
+                "obsolete_gone",
+                table("ObsoleteState = Pending;"),
+                table("ObsoleteState = Removed;"),
+            ),
+            (
+                "internal",
+                table("Access = Public;"),
+                table("Access = Internal;"),
+            ),
+            (
+                "lookup_pages",
+                table("LookupPageId = P;"),
+                table("LookupPageId = Q;"),
+            ),
+            (
+                "protected_vars",
+                code("protected var X: Integer;"),
+                code("protected var Y: Integer;"),
+            ),
+            (
+                "source_table_unknown",
+                "page 50100 P { }".into(),
+                "page 50100 P\n{\n#if X\nSourceTable = A;\n#else\nSourceTable = B;\n#endif\n}\n"
+                    .into(),
+            ),
+            (
+                "query_columns",
+                "query 50100 Q { elements { dataitem(D; T) { column(A; F) { } } } }".into(),
+                "query 50100 Q { elements { dataitem(D; T) { column(B; F) { } } } }".into(),
+            ),
+            (
+                "dataset",
+                "report 50100 R { UseRequestPage = true; }".into(),
+                "report 50100 R { UseRequestPage = false; }".into(),
+            ),
+            (
+                "closed_enum",
+                "enum 50100 E implements I { Extensible = true; }".into(),
+                "enum 50100 E implements I { Extensible = false; }".into(),
+            ),
+            (
+                "cut header",
+                "// Nothing here.\n".into(),
+                "codeunit 50100\n#if X\nA\n#else\nB\n#endif\n{\n}\n".into(),
+            ),
+            ("enum_impls", kind("", "P"), kind("", "Q")),
+            (
+                "fields: number",
+                field("field(1; K; Integer) { } field(2; F; Integer) { }"),
+                field("field(1; K; Integer) { } field(3; F; Integer) { }"),
+            ),
+            (
+                "fields: access",
+                field("field(1; K; Integer) { Access = Public; }"),
+                field("field(1; K; Integer) { Access = Internal; }"),
+            ),
+            (
+                "fields: conditional",
+                table(
+                    "fields { field(1; K; Integer) { }\nfield(2; F; Integer) { }\n } keys { key(PK; K) { } }",
+                ),
+                table(
+                    "fields { field(1; K; Integer) { }\n#if X\nfield(2; F; Integer) { }\n#endif\n } keys { key(PK; K) { } }",
+                ),
+            ),
+            (
+                "fields: key_or_flow",
+                field("field(1; K; Integer) { } field(2; F; Integer) { }"),
+                field("field(1; K; Integer) { } field(2; F; Integer) { FieldClass = FlowField; }"),
+            ),
+            (
+                "fields: plain_validate",
+                field("field(1; K; Integer) { trigger OnValidate() begin end; }"),
+                field("field(1; K; Integer) { trigger OnValidate() begin Modify(); end; }"),
+            ),
+            (
+                "event_subscribers: builds",
+                code(
+                    "[EventSubscriber(ObjectType::Codeunit, Codeunit::P, 'E', '', false, false)]\nlocal procedure H() begin end;",
+                ),
+                code(
+                    "#if X\n[EventSubscriber(ObjectType::Codeunit, Codeunit::P, 'E', '', false, false)]\n#endif\nlocal procedure H() begin end;",
+                ),
+            ),
+            (
+                "routine name",
+                code("procedure Go() begin end;"),
+                code("procedure GO() begin end;"),
+            ),
+            (
+                "method_id",
+                code("[MethodId(1)]\nprocedure Go() begin end;"),
+                code("[MethodId(2)]\nprocedure Go() begin end;"),
+            ),
+            (
+                "try_function",
+                code("procedure Go() begin end;"),
+                code("[TryFunction]\nprocedure Go() begin end;"),
+            ),
+            (
+                "params_vary",
+                code("procedure Go(\nA: Integer) begin end;"),
+                code("procedure Go(\n#if X\nA: Integer\n#else\nA: Integer\n#endif\n) begin end;"),
+            ),
+        ];
+        let same: Vec<&str> = (rows.iter())
+            .filter(|(_, a, b)| fp(a) == fp(b))
+            .map(|(what, ..)| *what)
+            .collect();
+        assert!(same.is_empty(), "no rung 2 for {same:?}");
+    }
+
+    /// ENG-1344, the other side: an edit inside a body, also of a page's `CurrPage.Editable` or of an
+    /// `OnValidate` that stays as simple as it was, and one that only moves the lines, stay rung 1.
+    /// Break: `page_ui` in `write_other_facts` fails the first row.
+    #[test]
+    fn a_body_edit_or_a_move_does_not_change_fingerprint() {
+        let page = |body: &str| {
+            format!(
+                "page 50100 P\n{{\nSourceTable = T;\nlayout {{ area(Content) {{ field(F; Rec.K) {{ }} }} }}\ntrigger OnOpenPage() begin {body} end;\n}}\n"
+            )
+        };
+        let table = |body: &str| {
+            format!(
+                "table 50100 T\n{{\nfields {{ field(1; K; Integer) {{ }} field(2; F; Integer) {{ trigger OnValidate() begin {body} end; }} }}\nkeys {{ key(PK; K) {{ }} }}\n}}\n"
+            )
+        };
+        let report = "report 50100 R { dataset { dataitem(D; T) { column(A; F) { } trigger OnAfterGetRecord() begin end; } } }";
+        let rows = [
+            ("editable", page(""), page("CurrPage.Editable(false);")),
+            ("page body", page(""), page("Message('x');")),
+            ("validate body", table(""), table("if F = 1 then exit;")),
+            (
+                "report body",
+                report.to_string(),
+                report.replace("begin end;", "begin CurrReport.Skip(); end;"),
+            ),
+            (
+                "moved page",
+                page(""),
+                format!("\n// A line.\n\n{}", page("")),
+            ),
+            ("moved table", table(""), format!("\n\n{}", table(""))),
+        ];
+        let moved: Vec<&str> = (rows.iter())
+            .filter(|(_, a, b)| a == b || fp(a) != fp(b))
+            .map(|(what, ..)| *what)
+            .collect();
+        assert!(moved.is_empty(), "rung 2 for {moved:?}");
     }
 
     // ── determinism (Step 3) ─────────────────────────────────────────────

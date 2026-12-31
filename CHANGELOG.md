@@ -356,6 +356,20 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Fixed (ENG-1344, ENG-1044: the editor kept an old call after an edit in another file)
+
+- After certain edits in one file, the call hierarchy in the editor kept showing the old calls in other files, until a
+  larger edit or a restart. Among these edits are: a table's `ObsoleteState` or `Access`, a table's lookup page, the type of
+  a protected variable, a new query column, a field's `Access`, and some edits of a field's `OnValidate`, such as a new
+  `Modify()`. For example, `ObsoleteState = Removed` on a table makes its name mean the table of that name in another
+  app, and calls in other files still pointed at the removed one. The server now checks the calls in all files again
+  after each of these edits.
+- A procedure that other objects can call gets no "never called" hint while any object in the workspace can't be read
+  because `#if` divides its header. After an edit that removed the only object of such a file, the hint stayed away in
+  other files. It comes back at once now.
+- The old calls after an edit of a table's `ObsoleteState` or lookup page, or of a protected variable, are in 3.1.0 too.
+  The missing hint is not: 3.1.0 gives it. `alsem` and its context server are not affected.
+
 ### Fixed (ENG-1323: a wrong `no` for the error of a configured workflow's commit)
 
 - A `Commit()` that runs under `[CommitBehavior(CommitBehavior::Error)]` raises an error. Where only a configured workflow
@@ -3261,8 +3275,6 @@ ends, and shows what both clients printed.
 - The same holds on a page, on a page extension and in the `OnRun` of a codeunit with `TableNo`
   (ENG-197, its call half): a field of the source table takes the name before the object's own
   procedure, also a field named `GuiAllowed`. `query touches --field` still misses such a read.
-- In the editor, the call hierarchy may keep the old call after an edit that only changes a field's
-  `Access`, until the next rebuild (ENG-1044). `alsem` is not affected.
 - When the record's table is not loaded and the object itself, the page it extends or another
   extension of that page declares a procedure of the name, the read is now `unknown`. It was
   dropped, which could give a wrong `no`.
