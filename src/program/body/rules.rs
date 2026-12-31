@@ -52,6 +52,7 @@ use al_syntax::ir::{
     AlFile, BinaryOp, BlockId, BlockItem, ExprId, ExprKind, Literal, ObjectDecl, ObjectKind,
     Origin, RoutineDecl, StmtId, StmtKind, UnaryOp, VarDecl,
 };
+use al_syntax::lower::has_conditional_directive;
 
 use super::features::PAnchor;
 use super::ir_walk::{ErrorReading, Unproven};
@@ -253,6 +254,21 @@ pub struct PRule {
     /// runs on every path that reaches the routine's end: a caller that calls
     /// the routine has passed it.
     pub at_exit: bool,
+    /// ENG-1296: set for `C.TestField(C.F)`, whose atom keeps `C.F` as the field's name.
+    pub link: Option<Box<RuleLink>>,
+}
+
+/// A check that names its record, `C.TestField(C.F)`, right before an assignment. It counts as a check on `F` only
+/// for that one write, and only on `C`: nothing can stand between that moves or changes the row. Everywhere else
+/// the rule stays as its atom has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleLink {
+    /// The checked field, unquoted.
+    pub field: String,
+    /// The next statement, a plain assignment to the checked record whose value has no call.
+    pub write: PathSpan,
+    /// Record and member that its value reads. The reader has to know them as fields.
+    pub reads: Vec<(String, String)>,
 }
 
 /// A stretch of a routine's source, from `from` to `to` (line, column, in
@@ -263,17 +279,22 @@ pub struct PathSpan {
     pub to: (u32, u32),
 }
 
+impl PathSpan {
+    /// Whether `site` lies in it.
+    #[must_use]
+    pub fn holds(&self, site: &PAnchor) -> bool {
+        self.from <= (site.start_line, site.start_column)
+            && (site.end_line, site.end_column) <= self.to
+    }
+}
+
 impl PRule {
     /// Whether this check is on the path to `site` (an anchor in the same
     /// routine): every path that reaches `site` passed the check, so when the
     /// rule's condition held, `site` was not reached.
     #[must_use]
     pub fn guards(&self, site: &PAnchor) -> bool {
-        let (start, end) = (
-            (site.start_line, site.start_column),
-            (site.end_line, site.end_column),
-        );
-        self.on_path.iter().any(|p| p.from <= start && end <= p.to)
+        self.on_path.iter().any(|p| p.holds(site))
     }
 }
 
@@ -307,6 +328,7 @@ pub struct RuleDraft {
     parts: Vec<WhenPart>,
     on_path: Vec<PathSpan>,
     at_exit: bool,
+    link: Option<Box<RuleLink>>,
 }
 
 impl RuleDraft {
@@ -346,6 +368,7 @@ pub fn settle_rules(drafts: &[RuleDraft]) -> Vec<PRule> {
             comment: d.comment.clone(),
             on_path: d.on_path.clone(),
             at_exit: d.at_exit,
+            link: d.link.clone(),
         });
     }
     out
@@ -417,6 +440,10 @@ struct Ctx {
     /// a check directly in the `then` branch has been evaluated (and was not
     /// taken).
     else_span: Option<PathSpan>,
+    /// The statement being walked: its block and its place in it.
+    at: Option<(BlockId, usize)>,
+    /// Under a `with`: a bare name may be the `with` record's.
+    in_with: bool,
 }
 
 impl Ctx {
@@ -936,7 +963,8 @@ impl Walker<'_, '_> {
         // The parts earlier statements of this block add (`not C`).
         let mut cur = ctx.clone();
         cur.block_end = self.span(&self.ir().block(b).origin).to;
-        for (stmt, branches) in items {
+        for (i, (stmt, branches)) in items.into_iter().enumerate() {
+            cur.at = Some((b, i));
             let Some(s) = stmt else {
                 // Each `#if` arm is walked on its own; nothing flows out of it.
                 let arm = cur.nested(cur.block_end, false, None);
@@ -1046,9 +1074,14 @@ impl Walker<'_, '_> {
                 self.block(body, &kept().with(parts), None);
             }
             // A `repeat` body runs at least once; a `with` body once.
-            StmtKind::Repeat { body, .. } | StmtKind::With { body, .. } => {
+            StmtKind::Repeat { body, .. } => {
                 let body = *body;
                 self.block(body, &lifted(), None);
+            }
+            StmtKind::With { body, .. } => {
+                let mut inner = lifted();
+                inner.in_with = true;
+                self.block(*body, &inner, None);
             }
             StmtKind::For { body, .. } | StmtKind::Foreach { body, .. } => {
                 let body = *body;
@@ -1173,6 +1206,7 @@ impl Walker<'_, '_> {
             reason: REASON_ASSERTERROR.to_string(),
         });
         let mut own = Vec::new();
+        let mut link = None;
         let (kind, message) = match kind {
             RuleKind::Error => {
                 let message = args
@@ -1224,11 +1258,16 @@ impl Walker<'_, '_> {
                         ExprKind::Member { .. }
                     )
                 );
-                let r_text = if bare {
-                    self.src(*field_e)
-                } else {
-                    format!("{record_var}.{}", self.src(*field_e))
+                let named = self.named_field(*field_e, &record_var);
+                let r_text = match &named {
+                    _ if bare => self.src(*field_e),
+                    // `C.TestField(C.F)`: the record once.
+                    Some(f) => format!("{record_var}.{f}"),
+                    None => format!("{record_var}.{}", self.src(*field_e)),
                 };
+                if kind == RuleKind::TestField {
+                    link = named.and_then(|f| self.link(ctx, e, &record_var, &f));
+                }
                 // A trailing ErrorInfo (`TestField(F, ErrInfo)`, `TestField(F, V,
                 // ErrInfo)`, `FieldError(F, ErrInfo)`) may not stop.
                 let error_info = rest.last().is_some_and(|x| self.is_error_info(*x));
@@ -1291,6 +1330,123 @@ impl Walker<'_, '_> {
             RuleKind::ConfirmError | RuleKind::ConfirmExit => unreachable!("not a call kind"),
         };
         self.push(kind, s, ctx, owner_row, own, message, stops);
+        if let Some(d) = self.drafts.last_mut() {
+            d.link = link;
+        }
+    }
+
+    /// The field `F`, as written, of the argument `C.F` or `this.C.F` in `C.TestField(..)`. `None` for any other
+    /// argument: a bare `F`, or `D.F` under `with D`.
+    fn named_field(&self, arg: ExprId, record: &str) -> Option<String> {
+        let ExprKind::Member { object, member, .. } = &self.ir().expr(self.unparen(arg)).kind
+        else {
+            return None;
+        };
+        let name = match &self.ir().expr(self.unparen(*object)).kind {
+            ExprKind::Member { object, member, .. }
+                if self.name_of(*object)?.eq_fold_identifier("this") =>
+            {
+                super::scope::unescape_al_identifier(unquote(member))
+            }
+            _ => self.name_of(*object)?,
+        };
+        name.eq_fold_identifier(record).then(|| member.clone())
+    }
+
+    /// The [`RuleLink`] of the check `check` at `ctx.at` on `record.field`. `None` where anything is open: under a
+    /// condition or a `with`, and in a routine with an `#if`.
+    fn link(&self, ctx: &Ctx, check: ExprId, record: &str, field: &str) -> Option<Box<RuleLink>> {
+        let bindings = self.cx.bindings;
+        let text = self.cx.source.get(self.cx.routine.origin.byte());
+        if ctx.in_with
+            || ctx.parts.iter().any(|p| !p.earlier)
+            // The tree keeps one arm of an `#if` inside a statement.
+            || text.is_none_or(has_conditional_directive)
+            || !bindings.resolved
+            // The table's own procedure `TestField`.
+            || bindings.table_procedure.contains_key(&check)
+            || !self.is_own_record(record)
+        {
+            return None;
+        }
+        let (block, at) = ctx.at?;
+        let BlockItem::Stmt(next) = self.ir().block(block).items.get(at + 1)? else {
+            return None;
+        };
+        let next = self.ir().stmt(*next);
+        let StmtKind::Assignment { target, value, .. } = &next.kind else {
+            return None;
+        };
+        // `this.C.F` is a global's; a bare `F` is the table's own row, never a parameter `Rec`'s.
+        let same_record = match &self.ir().expr(*target).kind {
+            ExprKind::Member { object, .. } => {
+                (self.name_of(*object)).is_some_and(|n| n.eq_fold_identifier(record))
+            }
+            _ => !self.is_variable_or_param(record),
+        };
+        let mut reads = Vec::new();
+        if !same_record || !self.no_call(*value, &mut reads) {
+            return None;
+        }
+        Some(Box::new(RuleLink {
+            field: super::scope::unescape_al_identifier(unquote(field)),
+            write: self.span(&next.origin),
+            reads,
+        }))
+    }
+
+    /// Whether `name` is a parameter, the return value or a local. A field or a procedure of the object's record may
+    /// come before any other variable, never before one of these (alc 18.0.41).
+    fn in_routine(&self, name: &str) -> bool {
+        match self.lookup(name) {
+            NameRef::Parameter(_) | NameRef::ReturnValue(_) => true,
+            NameRef::Proven(v) => self.cx.routine.locals.iter().any(|l| std::ptr::eq(l, v)),
+            NameRef::Candidates(_) | NameRef::NotFound => false,
+        }
+    }
+
+    /// Whether `name` is a record variable of the routine ([`Self::in_routine`]), or a table's own `Rec`.
+    fn is_own_record(&self, name: &str) -> bool {
+        let table_rec = || {
+            matches!(
+                self.cx.object.kind,
+                ObjectKind::Table | ObjectKind::TableExtension
+            ) && (self.cx.implicit_rec).is_some_and(|n| n.eq_fold_identifier(name))
+                && !self.is_variable_or_param(name)
+        };
+        self.record_table(name).is_some() && (self.in_routine(name) || table_rec())
+    }
+
+    /// Whether evaluating `e` runs no code: a list of the shapes that surely run none. `reads` gets each member,
+    /// which has to be a field for that.
+    fn no_call(&self, e: ExprId, reads: &mut Vec<(String, String)>) -> bool {
+        let b = self.cx.bindings;
+        if b.parenless.contains(&e)
+            || b.table_procedure.contains_key(&e)
+            || b.unsure_reads.contains(&e)
+        {
+            return false;
+        }
+        match &self.ir().expr(e).kind {
+            ExprKind::Literal(_) | ExprKind::DatabaseReference(..) => true,
+            ExprKind::Parenthesized(x) | ExprKind::Unary { operand: x, .. } => {
+                self.no_call(*x, reads)
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.no_call(*lhs, reads) && self.no_call(*rhs, reads)
+            }
+            ExprKind::Identifier(_) | ExprKind::QuotedIdentifier(_) => {
+                self.name_of(e).is_some_and(|n| self.in_routine(&n))
+            }
+            ExprKind::Member { object, member, .. } => {
+                let Some(n) = self.name_of(*object).filter(|n| self.is_own_record(n)) else {
+                    return false;
+                };
+                reads.push((n, super::scope::unescape_al_identifier(unquote(member))));
+                true
+            }
+            _ => false,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1334,6 +1490,7 @@ impl Walker<'_, '_> {
             message,
             stops,
             parts,
+            link: None,
         };
         self.drafts.push(draft);
     }

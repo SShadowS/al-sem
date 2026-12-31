@@ -80,6 +80,8 @@ pub struct FieldWrite<'m> {
     pub field: &'m str,
     pub kind: WriteKind,
     pub anchor: &'m PAnchor,
+    /// The record variable that it writes.
+    pub record: &'m str,
     /// The record operation's id for a `Validate` / `ModifyAll` write
     /// (`None` for an assignment): explain's per-operation field (W2-4).
     pub op_id: Option<&'m str>,
@@ -142,6 +144,7 @@ pub fn field_writes(model: &Model) -> Vec<FieldWrite<'_>> {
                     field,
                     kind: WriteKind::Assign,
                     anchor: &fa.source_anchor,
+                    record: &fa.record_variable_name,
                     op_id: None,
                 });
             }
@@ -173,6 +176,7 @@ pub fn field_writes(model: &Model) -> Vec<FieldWrite<'_>> {
                     field,
                     kind,
                     anchor: &op.source_anchor,
+                    record: &op.record_variable_name,
                     op_id: Some(op.id.as_str()),
                 });
             }
