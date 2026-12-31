@@ -333,11 +333,14 @@ line says so where it was not asked, or where it answered right.
 - With an `#if` around the word alone (`#if OLD local #endif procedure`), a rule on `routine.accessModifier` sees a
   public procedure, though one build makes it `local`; also with `local` in one build and `internal` in the other
   (ENG-1178).
+- With `--single-app`, `policy check` passes a procedure that calls code of another app, also where alsem can't decide
+  which of several procedures there runs and one of them breaks the rule (ENG-704). Without the option it says that the
+  procedure could not be judged.
 
 **`policy check` can report what the code never does:**
 
-- **New since 3.1.0:** a call of which the build chooses the overload also counts where it never runs, such as after an
-  `exit`. With `fail-closed`, also when the rule names no `onUnknown`, the routine gets a finding where it passed before
+- **New since 3.1.0:** a call of which the build chooses the overload, or of which alsem can't decide which procedure it
+  runs (ENG-704), also counts where it never runs, such as after an `exit`. With `fail-closed`, also when the rule names no `onUnknown`, the routine gets a finding where it passed before
   (ENG-1275).
 
 **A procedure that only one build makes public (its copies stand in the arms of an `#if`):**
@@ -357,6 +360,25 @@ line says so where it was not asked, or where it answered right.
     miss it, or report a renamed parameter where there is none.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
+
+### Fixed (ENG-704: `policy check` passed a procedure whose call it couldn't decide)
+
+- When alsem can't decide which of several procedures of one name a call runs, `policy check` no longer passes the caller
+  without a word if one of them may do what the rule forbids, itself or through what it calls. The same holds if alsem
+  can't read the code of one of them, such as in an app that has symbols only, unless the rule can't mean what a called
+  procedure does (`capability.origin: direct`). The caller then counts as not judged, even when every one of them does it.
+  The reason names the call, the procedures and their app.
+- An undecided call can still pass without a word when alsem doesn't know which procedures it may run. Two such cases: it
+  goes through an interface variable and the procedures of one name are in the codeunit that implements the interface
+  (ENG-1361); or it may run either a table's own procedure or the platform's record operation of the same name, such as
+  `IsEmpty` (ENG-1362).
+- Where the build chooses which procedure runs, `policy check` said so already if one of them does what the rule forbids.
+  Now it also says so if alsem can't read the code of one of them.
+- **You can see new findings:** a rule with `onUnknown: fail-closed`, which is also what a rule without `onUnknown` has,
+  reports each such caller. The command still ends with exit code 0, but a build that reads its findings and stops on
+  them can stop where it passed before. With `fail-open` the caller is listed under "Not judged", not as a finding.
+- A rule with `facts: direct` looks only at what a procedure does itself, so nothing changes there. A call that is certain
+  but runs a procedure whose code alsem can't read still passes, unless the rule has `requireCoverage: complete`.
 
 ### Fixed (ENG-1344, ENG-1044: the editor kept an old call after an edit in another file)
 

@@ -105,7 +105,9 @@ pub struct FieldEvalContext<'a> {
     /// The fact under evaluation, direct or inherited, borrowed (an inherited
     /// fact is read through its accessors, never materialized).
     pub fact: Option<FactRef<'a>>,
-    /// ENG-1243: the first step on the way to `fact`, where `fact` is another routine's row.
+    /// ENG-1243: the first step on the way to `fact`, where `fact` is another routine's row. Without a
+    /// `fact` (ENG-704): the way to something that another routine may do and alsem doesn't see. Its origin
+    /// and its way are then known, and nothing else about it.
     pub via: Option<&'static str>,
     pub write: Option<WriteFact<'a>>,
     pub rule: Option<RuleFact<'a>>,
@@ -464,10 +466,11 @@ pub fn evaluate_field(def: &PredicateFieldDef, ctx: &FieldEvalContext) -> FieldV
         "capability.origin" => match ctx.fact {
             // Maps to CapabilityFact.provenance ("direct" | "inherited").
             Some(f) => FieldValue::KnownStr(f.provenance().to_string()),
+            None if ctx.via.is_some() => FieldValue::KnownStr("inherited".to_string()),
             None => FieldValue::Unknown(UnknownReason::EvaluatorError),
         },
-        "capability.via" => match ctx.fact {
-            Some(f) => FieldValue::KnownStr(ctx.via.unwrap_or(f.via()).to_string()),
+        "capability.via" => match ctx.via.or(ctx.fact.map(|f| f.via())) {
+            Some(via) => FieldValue::KnownStr(via.to_string()),
             None => FieldValue::Unknown(UnknownReason::EvaluatorError),
         },
         // ---- pin fields ----

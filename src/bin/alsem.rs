@@ -969,7 +969,9 @@ struct PolicyCheckCli {
 
     /// Analyse the workspace alone. The default loads the dependencies it requires
     /// (as `analyze` and `graph` do), so rules see a dependency's table names and
-    /// the facts its code adds, at more memory and time.
+    /// the facts its code adds, at more memory and time. With `--single-app` a
+    /// procedure passes also when it calls code of another app that breaks the rule,
+    /// or may break it.
     #[arg(long = "single-app", default_value_t = false)]
     single_app: bool,
 }
