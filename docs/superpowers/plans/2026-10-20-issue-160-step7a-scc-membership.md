@@ -111,7 +111,7 @@ T5, T6 and T9 are parked outside the repo during this task (Step 1) and come bac
   `src/engine/l4/capability_cone.rs`. Write them, byte for byte and in this order, to
   `/work/alsem/.agent/runs/20261020-113707-ad56ee/parked-switch-tests.rs` (outside the
   repo): T2 `scc_set_root_and_self_loop`, T3b `scc_set_own_entries_scale`, T5
-  `scc_set_479_cycle_scales`, T6 `scc_set_chain_and_fan_out`, T9
+  `scc_set_large_cycle_scales`, T6 `scc_set_chain_and_fan_out`, T9
   `derived_only_runs_no_member_walk`. Their helpers (for example `t3b_src`, `t5_graph`,
   `raw_row`) stay in the module, and so does every other test. If a helper is left with
   no caller, dev clippy `-D warnings` fails; then the helper moves with its test, placed
@@ -209,7 +209,7 @@ Red tests it turns green: **T2, T3b, T5, T6, T9** (and the Review Focus test bel
   edges X → Y, Y → X, X → C (X, Y not in `nodes`; the root SCC {X, Y} has no emitted
   member); assert `stats.recursive_roots == 1`, `stats.scc_sets_built == 0`,
   `row_ids() == {C}`. Run `scc_set_tests`: T2 fails on `scc_sets_built` (0 ≠ 1), T3b on
-  `scc_set_entries_folded` (0 ≠ 8), T5 and T9 on `member_walks` (479 ≠ 0), T6 on the set
+  `scc_set_entries_folded` (0 ≠ 8), T5 and T9 on `member_walks` (600 ≠ 0), T6 on the set
   count (0 ≠ 20). The new test passes on today's code (no set is built yet); its proof
   is in Step 5.
 - [ ] **Step 2: Implement `PerScc`** in the recursive branch, exactly spec §4.2:

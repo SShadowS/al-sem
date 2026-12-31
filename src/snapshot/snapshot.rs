@@ -1029,16 +1029,12 @@ mod tests {
             return;
         };
         let snap = SnapshotBuilder {
-            workspace_root: ws,
+            workspace_root: ws.clone(),
             local_providers: vec![],
         }
         .build()
         .expect("snapshot");
-        // workspace + >=9 dep apps
-        assert!(snap.apps.len() >= 10, "got {}", snap.apps.len());
-        // 9/10 deps ship ShowMyCode source → at least 9 units have source
         let with_src = snap.apps.iter().filter(|u| u.source.is_some()).count();
-        assert!(with_src >= 9, "expected >=9 source units, got {with_src}");
         // At least one dep has no embedded source (symbol-only)
         let sym_only = snap.apps.iter().filter(|u| u.source.is_none()).count();
         assert!(
@@ -1053,10 +1049,6 @@ mod tests {
             .skip(1) // apps[0] = workspace
             .filter(|u| u.id.guid.len() == 36 && u.id.guid.contains('-'))
             .count();
-        assert!(
-            deps_with_guid >= 9,
-            "expected >=9 deps with a real GUID, got {deps_with_guid}"
-        );
         // #1: dependency apps carry a REAL compilation basis (runtime/platform
         // from their manifest), not an empty default context.
         let deps_with_runtime = snap
@@ -1065,9 +1057,21 @@ mod tests {
             .skip(1)
             .filter(|u| u.compilation.runtime.is_some() || u.compilation.application.is_some())
             .count();
-        assert!(
-            deps_with_runtime >= 5,
-            "expected deps to carry a real compilation basis, got {deps_with_runtime}"
+        // The names say what a mismatch means first: another package folder.
+        crate::cdo_goldens::check_counts(
+            &ws,
+            &[
+                ("package folder (.alpackages): apps loaded", snap.apps.len()),
+                ("package folder (.alpackages): apps with source", with_src),
+                (
+                    "package folder (.alpackages): dependencies with a real GUID",
+                    deps_with_guid,
+                ),
+                (
+                    "package folder (.alpackages): dependencies with a compilation basis",
+                    deps_with_runtime,
+                ),
+            ],
         );
         // #2: dependency topology is captured — at least one dep declares its own
         // dependencies (each with a GUID), enabling topology-aware resolution.

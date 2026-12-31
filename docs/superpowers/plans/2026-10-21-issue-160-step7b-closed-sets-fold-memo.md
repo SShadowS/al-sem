@@ -333,7 +333,7 @@ Depends on Task 3's green record. **It is the step's last code commit.**
   - `both_paths` → `derived_and_raw_fold`, with its 6 callers;
   - `both_paths_model`, with its 3 callers;
   - `check_model` → T7'/T8';
-  - T5 (7a)'s `member_walks == 479` is read off the `RawOnly` outcome.
+  - T5 (7a)'s `member_walks == 600` is read off the `RawOnly` outcome.
 
 - [ ] **Step 1: Red.** Rewrite T7/T8 as T7'/T8' (spec §4.7). Per universe:
   1. Compose `DerivedOnly` and assert `member_walks == 0` and `singleton_scans == 0` per
@@ -370,7 +370,7 @@ Depends on Task 3's green record. **It is the step's last code commit.**
   - **Third break:** let the `DerivedOnly` side take the scan → fails on
     `singleton_scans == 0`.
   - **Migrated 7a tests:** re-run the 7a T5 break ("route `DerivedOnly` through the
-    walk") against `scc_set_479_cycle_scales` → fails on `member_walks == 0`. This shows
+    walk") against `scc_set_large_cycle_scales` → fails on `member_walks == 0`. This shows
     the migrated assertions still discriminate.
 - [ ] **Step 6: Gate and commit.**
   - Run `scripts/ci-steps task-affected`, then `scripts/check-goldens`.
