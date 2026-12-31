@@ -1638,113 +1638,60 @@ fn c20_diff(ws: &std::path::Path) -> String {
 }
 
 /// Round-2 W5 (spec §5, §7's W5 row): the size ratchets of the round-2
-/// calls whose size the owner decided, on the CDO baseline `bc3ccb18`, each
-/// the CLI stdout of the bundle's own arguments over MCP. Measured
-/// 2026-11-07 (release-fast) and set with about 1% headroom; §5's target
-/// beside each. A number may go down freely; up only by editing it here with
-/// the reason. Targets met: n10 (~5 KB). Missed, at the measured value after
-/// every cut the design names (see the W5 report): c02 (3.5 KB; 4,065 B),
-/// c08 (~480 KB; 600,333 B), c17 (< 60 KB; 62,552 B), c20 (~4.6 KB; 6,056 B),
-/// c25 (~290 KB compact; 372,752 B). Size only: no discrimination proof.
+/// calls whose size the owner decided, on the pinned baseline, each the CLI
+/// stdout of the bundle's own arguments over MCP. The sizes are in the private
+/// store (`output_cdo::check_sizes`): one may go down freely; up only with the
+/// reason on a card. Size only: no discrimination proof.
 /// Run by `output_cdo::cdo_round2_size_ratchets` (the module `cdo-gate` runs).
 pub(crate) fn cdo_round2_size_ratchets() {
     let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
         return;
     };
-    let calls: &[(&str, &str, Value, usize)] = &[
+    let calls: &[(&str, &str, Value)] = &[
         (
             "c02",
             "alsem_prove",
             json!({"routine": "Codeunit \"CDO CDN E-Doc Embed Req. Subs.\"::SetFiles", "question": "callers-may-run-noninteractive"}),
-            // 4_100 -> 4_150 on 2026-11-07 (round-3 integration, measured
-            // 4,108 B): `fix/r3-feasible-witness` replaced the answer line's
-            // impossible third hub (a RecordRef Modify() with no trigger) with
-            // the real Codeunit.Run hub at ElectronicDocumentFormat.Table.al:204,
-            // whose text is longer; `fix/r3-labels` had shortened the fold note
-            // to fit 4,100 before the two met.
-            // Room of 2 % (2026-12-26): measured 4,106 B.
-            4_190,
         ),
         (
             "c08",
             "alsem_query_effects",
             json!({"routine": "Codeunit \"CDO eDocs Sending Profile Subs\"::OnBeforeSendCustomer", "format": "json"}),
-            // Engine limits wave 2 (2026-11-10): the platform's dataset
-            // operations (B6) and FlowField reads (B5) are new true rows
-            // (614,211 B, then 624,702 B on the final tree). 640_000 ->
-            // 656_000 on 2026-11-13 (ENG-25, measured 640,961 B): reads
-            // written without parentheses are new true rows, 703 -> 733
-            // (IsEmpty +17, Count +11, FindFirst +1, Get +1).
-            656_000,
         ),
         (
             "c17",
             "alsem_query_touches",
             json!({"table": "CDO E-Mail Log", "from": "Codeunit \"CDO CDN E-Doc Embed Req. Subs.\"::SetFiles", "direction": "up", "callers": true}),
-            // Room of 2 % (2026-12-26): measured 62,539 B.
-            63_800,
         ),
         (
             "c20",
             "alsem_impact",
             json!({"diff": c20_diff(&ws), "detail": true}),
-            // 6_150 -> 6_500 on 2026-11-08 (r3 X3, measured 6,411 B): H1's
-            // one folding rule prints the UI-navigation entries by kind and
-            // by context with `detail: true` in diff mode too (c20 asks for
-            // detail; it used to print none there).
-            // 6_500 -> 6_600 on 2026-12-21 (ENG-312, measured 6,567 B): the
-            // root's new "may also run with no call site shown" line, which
-            // prints both channels: `expressionCaller` (new) and
-            // `unraisedPublisher` (in the JSON before, shown now), and the
-            // `hidden-callers` test fallback (orchestrator's yes).
-            // Room of 2 % (2026-12-26): measured 6,581 B.
-            6_720,
         ),
         (
             "c25",
             "alsem_digest",
             json!({"files": [crate::output_cdo::cdo_file(&ws, "codeunit \"CDO Send Mail Management\"")], "tests": true}),
-            // 376_500 -> 391_000 on 2026-11-08 (r3 E2, measured ~386.4 KB):
-            // the within-routine flow rules out more effect rows (125
-            // distinct rows, 43 literal-dead, against 95 and 15 on master
-            // 275bdb2d, E1's included; E1 alone passed 376_500), each kept
-            // listed with `status: literal-dead`, and each names the
-            // loaded-subscriber assumption it rests on (`assumes`, ~4 KB).
-            // 391_000 -> 398_000 on 2026-12-19 (ENG-691, measured 394,082 B):
-            // new conditional platform-event crossings into the System App's
-            // `Filter Tokens Impl.` and into another app's code add entries
-            // (orchestrator's yes, ~1 % margin).
-            // 398_000 -> 415_000 on 2026-12-25 (ENG-345, orchestrator's yes, 1 % margin,
-            // measured 410,749 B): the errors a platform call raises for some values only, each
-            // place new, in `moreSitesForSomeValues`.
-            // Room of 2 % (2026-12-26): measured 408,826 B.
-            417_100,
         ),
         (
             "n10",
             "alsem_explain",
             json!({"routines": ["Codeunit \"CDO E-Mail Handler\"::DocSave"], "callersContext": true}),
-            // 5_000 -> 5_400 on 2026-12-21 (ENG-762, orchestrator's yes): three texts in the
-            // analysis line, the callers assumption (251 B), `configuredDispatch; ` (20 B) and
-            // ENG-312's `expression-not-followed; ` (25 B). Measured 5,327 B with the longer
-            // assumption (322 B); its plainer wording takes 71 B off.
-            // Room of 2 % (2026-12-26): measured 5,350 B.
-            5_460,
         ),
     ];
     // TLS-75: the CDO server `output_cdo`'s tests share (one model, not one per test).
-    let mut failures = Vec::new();
-    for (i, (label, tool, args, budget)) in calls.iter().enumerate() {
+    let (mut failures, mut sizes) = (Vec::new(), Vec::new());
+    for (i, (label, tool, args)) in calls.iter().enumerate() {
         let result = crate::output_cdo::with_cdo_server(&ws, |s| {
             s.call(7000 + i as i64, tool, args.clone())
         });
         let (stdout, stderr, exit) =
             crate::mcp_server::cli_bytes(&crate::mcp_server::envelope(&result));
         assert_eq!(exit, 0, "{label}: {}", String::from_utf8_lossy(&stderr));
-        eprintln!("{label}: {} bytes (budget {budget})", stdout.len());
-        if stdout.len() > *budget {
-            failures.push(format!("{label}: {} > {budget}", stdout.len()));
-        }
+        sizes.push((
+            crate::output_cdo::size_name(&format!("round 2 {label}: bytes")),
+            stdout.len(),
+        ));
         // Else the size is of another answer: the one for a diff of some other text.
         if String::from_utf8_lossy(&stdout).contains("does not match the working tree") {
             failures.push(format!("{label}: its diff does not match the workspace"));
@@ -1752,4 +1699,5 @@ pub(crate) fn cdo_round2_size_ratchets() {
     }
     crate::output_cdo::release_cdo_server("cdo_round2_size_ratchets");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    crate::output_cdo::check_sizes(&ws, &sizes);
 }

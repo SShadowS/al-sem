@@ -801,8 +801,9 @@ pub(crate) fn cdo_selection_ratchets() {
         assert_eq!(t["hops"], 1);
     }
     assert!(!names.is_empty(), "no test picked");
+    // Not the list: its length is a pinned count.
     for n in &names {
-        assert!(n.starts_with("UpdateLastUpload_"), "{names:?}");
+        assert!(n.starts_with("UpdateLastUpload_"), "a test of another name");
     }
     let v = both;
     let local: Vec<&Value> = v["runFirst"].as_array().unwrap().iter().collect();

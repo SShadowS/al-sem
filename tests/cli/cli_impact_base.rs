@@ -1309,30 +1309,31 @@ fn eng482_a_new_truncate_error_is_one_change() {
 }
 
 /// B2's CDO acceptance (`scripts/cdo-gate`, via `output_cdo`): `--base
-/// bc3ccb18~5` on the pinned baseline (git is only read; the base copy and
-/// the cache go to a temporary folder). Hand-checked against both commits'
-/// source (2026-11-05):
-/// - `CDO Ver. 2.0 Convert::ConvertTemplate`: base line 158
-///   `EMailTemplateLine.Insert()` became line 160
-///   `DocumentTemplateLine.Insert(true)`: a count-preserving table swap,
-///   both tables shown;
-/// - `CDO Azure Blob Storage::FileExists`: line 30 now calls `ResolvePath`;
-/// - `Table CDO E-Mail Log::InitNewEntry`: its body moved into
-///   `InitNewEntryCore` (added call) and no longer calls `SetTo`/`SetCc`/
-///   `SetBcc` itself (removed calls);
-/// - the base: 11 package files, the same on both sides, and app.json's
-///   dependency versions 29 → 30 named;
-/// - no routine's added and removed changes print alike (before the short
-///   handles, `CDO eDocs Sending Profile Subs::ReportSupersededSend` read
-///   `+ calls Codeunit CDO Log Management::CreateSkipLogEntries; - calls
-///   Codeunit CDO Log Management::CreateSkipLogEntries`: two overloads);
-/// - the default human answer (tests on) is at most 40 KiB, its routine
-///   list folded with the hidden count (before: 46.5 KB with `--no-tests`).
+/// HEAD~5` on the pinned baseline (git is only read; the base copy and the
+/// cache go to a temporary folder). The routines and their expected changes were
+/// hand-checked against both commits' source (2026-11-05) and are in the private
+/// case file `impact-base`, one row `<routine> <all|some> <added|removed>
+/// <label>` each (`all`: the routine has no other change). The rule: what a
+/// change alters is named per routine, added and removed apart, also when a
+/// count stays the same.
+///
+/// Also: the base's package files are the same on both sides, and app.json's
+/// changed dependency versions are named; no routine's added and removed changes
+/// print alike (two overloads of one procedure once did); the default human
+/// answer (tests on) is at most 40 KiB, its routine list folded with the hidden
+/// count.
 ///
 /// TLS-249: one call (the default answer, tests on, as JSON); the human answer
 /// is rendered from it by `--from-json`.
 pub(crate) fn cdo_impact_base_ratchets() {
     let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
+        return;
+    };
+    // On a moved workspace `HEAD~5` would be another base.
+    if !crate::output_cdo::stamp_matches(&ws) {
+        return;
+    }
+    let Some(rows) = crate::cdo_goldens::cases(&ws, "impact-base") else {
         return;
     };
     let cache = tempfile::tempdir().unwrap();
@@ -1348,7 +1349,7 @@ pub(crate) fn cdo_impact_base_ratchets() {
     // TLS-249 (owner, 2026-12-06): one call, the default answer (tests on) as
     // JSON; its human answer is rendered from it (`--from-json`). Until then
     // two calls computed it twice (a `--no-tests` JSON and the human answer).
-    let out = run(&["--base", "bc3ccb18~5", "--format", "json"]);
+    let out = run(&["--base", "HEAD~5", "--format", "json"]);
     assert!(
         out.status.success(),
         "{}",
@@ -1358,22 +1359,24 @@ pub(crate) fn cdo_impact_base_ratchets() {
     let v: Value = serde_json::from_str(&text).expect("al-sem.impact JSON");
     let dir = tempfile::tempdir().unwrap();
     let saved = crate::cli_impact::keep_answer(dir.path(), "base.json", &text);
-    assert!(v["base"]["notComputed"].is_null(), "{:#}", v["base"]);
-    assert_eq!(
-        v["base"]["environment"]["packages"]
-            .as_array()
-            .unwrap()
-            .len(),
-        11
+    // Nothing but the reason: the lengths of `base`'s lists are pinned counts.
+    let reason = &v["base"]["notComputed"];
+    assert!(reason.is_null(), "{reason:#}");
+    let len = |v: &Value| v.as_array().unwrap().len();
+    crate::cdo_goldens::check_counts(
+        &ws,
+        &[
+            (
+                "impact base: packages",
+                len(&v["base"]["environment"]["packages"]),
+            ),
+            (
+                "impact base: changed dependencies",
+                len(&v["base"]["dependencyDeclarationChanged"]),
+            ),
+        ],
     );
     assert_eq!(v["base"]["packagesRead"]["same"], true);
-    assert_eq!(
-        v["base"]["dependencyDeclarationChanged"]
-            .as_array()
-            .unwrap()
-            .len(),
-        5
-    );
     // Every root of that name (an overloaded name has one per overload).
     let changes = |name: &str| -> Vec<(String, String)> {
         v["roots"]
@@ -1389,56 +1392,39 @@ pub(crate) fn cdo_impact_base_ratchets() {
             .flat_map(own)
             .collect()
     };
-    let convert = changes("ConvertTemplate");
-    for want in [
-        (
-            "removed",
-            "write CDO E-Mail Template Line Insert (physical)",
-        ),
-        (
-            "added",
-            "write CDO Document Template Line Insert (physical)",
-        ),
-    ] {
+    for (i, row) in rows.iter().enumerate() {
+        let at = format!("impact-base, row {}", i + 1);
+        let [name, how, change, label] = row.as_slice() else {
+            panic!("{at}: not four fields");
+        };
+        let got = changes(name.expose());
         assert!(
-            convert.contains(&(want.0.to_string(), want.1.to_string())),
-            "{convert:?}"
+            got.contains(&(change.expose().into(), label.expose().into())),
+            "{at}: no such change"
         );
-    }
-    assert_eq!(
-        changes("FileExists"),
-        pairs(&[(
-            "added",
-            "calls Codeunit \"CDO Azure Blob Storage\"::ResolvePath"
-        )])
-    );
-    let init = changes("InitNewEntry");
-    for want in [
-        ("added", "calls Table \"CDO E-Mail Log\"::InitNewEntryCore"),
-        ("removed", "calls Table \"CDO E-Mail Log\"::SetTo"),
-        ("removed", "calls Table \"CDO E-Mail Log\"::SetCc"),
-        ("removed", "calls Table \"CDO E-Mail Log\"::SetBcc"),
-    ] {
-        assert!(
-            init.contains(&(want.0.to_string(), want.1.to_string())),
-            "{init:?}"
-        );
+        match how.expose() {
+            "some" => {}
+            "all" => {
+                let want = rows.iter().filter(|r| r[0] == *name).count();
+                assert!(got.len() == want, "{at}: other changes of its routine");
+            }
+            _ => panic!("{at}: neither `all` nor `some`"),
+        }
     }
     // Two overloads never print alike (a label names each by its handle).
-    let mut alike: Vec<String> = Vec::new();
     for r in v["roots"].as_array().unwrap() {
         let own = r["delta"]["own"].as_array().cloned().unwrap_or_default();
         let mut seen = std::collections::BTreeMap::new();
         for c in &own {
             let (ch, label) = (c["change"].as_str().unwrap(), c["label"].as_str().unwrap());
-            if let Some(other) = seen.insert(label.to_string(), ch.to_string())
-                && other != ch
-            {
-                alike.push(format!("{}: {label}", r["display"]));
-            }
+            let other = seen.insert(label.to_string(), ch.to_string());
+            // Not the label: it may be a row of the private case file.
+            assert!(
+                other.is_none_or(|o| o == ch),
+                "added and removed print alike"
+            );
         }
     }
-    assert!(alike.is_empty(), "added and removed print alike: {alike:?}");
 
     let (human, err, code) = crate::cli_impact::from_json(&saved);
     assert_cdo_base_human(&human, &err, code, v["roots"].as_array().unwrap().len());
@@ -1446,7 +1432,8 @@ pub(crate) fn cdo_impact_base_ratchets() {
 
 /// The base's default human answer (tests on, as MCP's): exit 0, under the
 /// MCP tool's 40 KiB inline cap, folded with the routines it hides counted,
-/// and the base line stated.
+/// and the base line stated. No message prints the answer: it holds rows of the private case
+/// file and a pinned count.
 pub(crate) fn assert_cdo_base_human(human: &str, err: &str, code: i32, roots: usize) {
     assert_eq!(code, 0, "{err}");
     assert!(human.len() <= 40 * 1024, "{} bytes", human.len());
@@ -1456,16 +1443,16 @@ pub(crate) fn assert_cdo_base_human(human: &str, err: &str, code: i32, roots: us
             l.rsplit_once("; first ")
                 .and_then(|(_, n)| n.trim_end_matches(':').parse::<usize>().ok())
         })
-        .unwrap_or_else(|| panic!("a folded routine list: {human}"));
+        .expect("a folded routine list");
     assert!(
         human.contains(&format!("  … +{} routines (", roots - shown)),
-        "{human}"
+        "the hidden routines are not counted"
     );
     // The base line itself: the assumptions line says the same words (TLS-249's
     // proof found the old `contains` passing on it with the base line gone).
     assert!(
         human.lines().any(|l| l.starts_with("base ")
             && l.contains(" analyzed under the current dependency environment (packages: ")),
-        "the base line: {human}"
+        "no base line"
     );
 }

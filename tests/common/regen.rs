@@ -14,11 +14,7 @@
 //! binary/crate, so a `mod` defined in one cannot be `use`d from another.
 //! This file is included via `#[path = "common/regen.rs"] mod regen;` by
 //! every golden-asserting test binary (Task T0.6) so there is exactly one
-//! implementation. (The single `#[cfg(test)]` unit-test regen check that
-//! lives inside the library itself, in `src/parser.rs`, cannot reach across
-//! the `src/`/`tests/` boundary via `#[path]` without an awkward relative
-//! reference into `tests/`; it mirrors this same value-semantics contract
-//! with its own tiny colocated helper instead — see the comment there.)
+//! implementation. The library's own tests include it the same way (`src/lib.rs`).
 
 /// Pure resolution core: given the raw env-var value (if set), decide whether
 /// regen mode is active. Only the exact value `"1"` regenerates.

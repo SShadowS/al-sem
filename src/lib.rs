@@ -38,6 +38,11 @@ pub(crate) mod cdo;
 /// the CDO workspace through [`cdo`] — see the module doc.
 #[cfg(test)]
 mod cdo_gate_coverage_tests;
+/// The private store's counts, and the regen switch it reads, for the lib's CDO ratchets.
+#[cfg(test)]
+#[path = "../tests/common/cdo_goldens.rs"]
+#[allow(dead_code)] // only its counts are used here
+pub(crate) mod cdo_goldens;
 /// No-op phase marks for the out-of-tree byte-census probe — see the module doc.
 pub mod census_hook;
 pub mod config;
@@ -74,6 +79,10 @@ pub mod program;
 pub mod protocol;
 /// The AL record-operation table both engines read.
 pub mod record_ops;
+#[cfg(test)]
+#[path = "../tests/common/regen.rs"]
+#[allow(dead_code)]
+pub(crate) mod regen;
 /// The `alsem` binary's global allocator (mimalloc; the engine child releases
 /// freed large blocks to the OS) — see the module doc.
 pub mod release_alloc;

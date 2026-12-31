@@ -7283,13 +7283,11 @@ page 50814 "CP4 Wizard"
         assert_eq!(kinds, ["dataitem", "requestpage"]);
     }
 
-    /// ENG-266 design §4, the CDO census (a `lib_cdo` test): over the real cross-app model,
-    /// per app (the workspace, or a dependency by name) and per listed spelling, the counts of
-    /// `Platform` / `Declared` / `Undecided` sites, and every `Declared` and `Undecided` site
-    /// by place. Asserted, as the design's table writes them first: the workspace has no
+    /// ENG-266 design §4, the CDO census (a `lib_cdo` test) over the real cross-app model.
+    /// Asserted, as the design's table writes them first: the workspace has no
     /// `Declared` site; no app has an `Undecided` site (no `with`, every base app loaded); the
     /// dependencies' `Declared` sites are only the grep's names (`LogMessage`, `FieldError`,
-    /// `Upload`, `Download`), at most its 23 sites.
+    /// `Upload`, `Download`), at most as many as pinned in the private store.
     ///
     /// Not counted here: the lookups' `Found` / `NotDeclared` / `Unsearchable` (a member site's
     /// `Declared` / `Platform` / `Undecided` is its lookup's result) and ENG-80's
@@ -7298,7 +7296,6 @@ page 50814 "CP4 Wizard"
     #[test]
     fn eng266_platform_verdicts_on_cdo() {
         use crate::program::body::features::{PCallee, PlatformBinding};
-        use std::collections::BTreeMap;
         let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
             return;
         };
@@ -7315,82 +7312,48 @@ page 50814 "CP4 Wizard"
                 .find(|a| a.guid.eq_ignore_ascii_case(guid))
                 .map(|a| a.name.clone())
         };
-        // (app, spelling) -> [Platform, Declared, Undecided]
-        let mut counts: BTreeMap<(String, String), [usize; 3]> = BTreeMap::new();
-        let mut places: Vec<String> = Vec::new();
-        let (mut ws_declared, mut undecided, mut dep_declared) = (0usize, 0usize, 0usize);
-        let mut dep_declared_names: std::collections::BTreeSet<String> = Default::default();
+        let (mut asked, mut dep_declared) = (false, 0usize);
+        // Only the sites that are wrong in themselves: the number of the others is private.
+        let mut wrong: Vec<String> = Vec::new();
         for r in &x.resolved.workspace.routines {
             let app = dep_name(&r.app_guid);
             for cs in &r.call_sites {
-                let slot = match cs.platform() {
-                    PlatformBinding::NotAsked => continue,
-                    PlatformBinding::Platform => 0,
-                    PlatformBinding::Declared => 1,
-                    PlatformBinding::Undecided => 2,
-                };
-                let spelling = match &cs.callee {
+                let verdict = cs.platform();
+                asked |= verdict != PlatformBinding::NotAsked;
+                let name = match &cs.callee {
                     PCallee::Bare { name } => name.fold_identifier(),
-                    PCallee::Member { receiver, method } => {
-                        format!(
-                            "{}.{}",
-                            receiver.fold_identifier(),
-                            method.fold_identifier()
-                        )
-                    }
+                    PCallee::Member { method, .. } => method.fold_identifier(),
                     _ => cs.callee_text.fold_identifier(),
                 };
-                let app_label = app.clone().unwrap_or_else(|| "(workspace)".to_string());
-                counts
-                    .entry((app_label.clone(), spelling.clone()))
-                    .or_default()[slot] += 1;
-                if slot > 0 {
-                    places.push(format!(
-                        "{} {} {} {}:{} {}",
-                        ["", "Declared", "Undecided"][slot],
-                        app_label,
+                let ok = match verdict {
+                    PlatformBinding::NotAsked | PlatformBinding::Platform => true,
+                    PlatformBinding::Declared if app.is_some() => {
+                        dep_declared += 1;
+                        ["logmessage", "fielderror", "upload", "download"].contains(&name.as_str())
+                    }
+                    PlatformBinding::Declared | PlatformBinding::Undecided => false,
+                };
+                if !ok {
+                    wrong.push(format!(
+                        "{verdict:?} {} {} {}:{} {}",
+                        app.as_deref().unwrap_or("(workspace)"),
                         r.name,
                         cs.source_anchor.source_unit_id,
                         cs.source_anchor.start_line,
                         cs.callee_text
                     ));
                 }
-                match (slot, app.is_some()) {
-                    (1, false) => ws_declared += 1,
-                    (1, true) => {
-                        dep_declared += 1;
-                        dep_declared_names.insert(match &cs.callee {
-                            PCallee::Bare { name } => name.fold_identifier(),
-                            PCallee::Member { method, .. } => method.fold_identifier(),
-                            _ => cs.callee_text.fold_identifier(),
-                        });
-                    }
-                    (2, _) => undecided += 1,
-                    _ => {}
-                }
             }
         }
-        for ((app, spelling), [p, d, u]) in &counts {
-            println!("eng266 {app} {spelling}: Platform {p} Declared {d} Undecided {u}");
-        }
-        places.sort();
-        for p in &places {
-            println!("eng266 site {p}");
-        }
-        assert!(!counts.is_empty(), "precondition: listed sites were asked");
-        assert_eq!(ws_declared, 0, "workspace Declared");
-        assert_eq!(undecided, 0, "Undecided anywhere");
-        let allowed: std::collections::BTreeSet<String> =
-            ["logmessage", "fielderror", "upload", "download"]
-                .map(str::to_string)
-                .into();
+        assert!(asked, "precondition: listed sites were asked");
         assert!(
-            dep_declared_names.is_subset(&allowed),
-            "dependency Declared names beyond the grep: {dep_declared_names:?}"
+            wrong.is_empty(),
+            "Undecided, Declared in the workspace, or a dependency's Declared beyond the grep:\n{}",
+            wrong.join("\n")
         );
-        assert!(
-            dep_declared <= 23,
-            "dependency Declared: {dep_declared} (the grep's 23 at most)"
+        crate::cdo_goldens::check_ceilings(
+            &ws,
+            &[("platform calls: declared in dependencies", dep_declared, 0)],
         );
     }
 }

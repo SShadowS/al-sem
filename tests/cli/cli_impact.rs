@@ -1106,18 +1106,26 @@ fn refused_combinations() {
 /// B1's CDO acceptance (`scripts/cdo-gate`), on the pinned baseline (TLS-249:
 /// two calls, the diff's JSON and the routine's; the diff's human answer is
 /// rendered from its JSON by `--from-json`):
-/// - the large range `bc3ccb18~5..bc3ccb18` (the diff made with `git diff
-///   --diff-algorithm=histogram`, read only): its routines, changed lines in buckets that
+/// - the large range `HEAD~5..HEAD` (the diff made with `git diff
+///   --diff-algorithm=histogram`, read only; the workspace's commit is compared with
+///   the store's stamp first): its routines, changed lines in buckets that
 ///   sum, every one of digest's `hunk-outside-routines` named among the hunks that
 ///   touch no routine, no diff/working-tree mismatch (the range ends at the
-///   checked-out commit; more than half of its files add a byte-order mark), and the
-///   human answer bounded under the 40 KiB inline cap with its fold;
-/// - `CDO Telemetry::UpdateLastUpload`: its caller `QueueUpload` and its own
+///   checked-out commit), and the human answer bounded under the 40 KiB inline cap
+///   with its fold;
+/// - one routine: its first caller (the private case file `first-caller`) and its own
 ///   tests, all of one codeunit, local, called directly.
 ///
 /// Run by `output_cdo::cdo_impact_ratchets` (the module `cdo-gate` runs).
 pub(crate) fn cdo_impact_ratchets() {
     let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
+        return;
+    };
+    // On a moved workspace `HEAD~5..HEAD` would be another range.
+    if !crate::output_cdo::stamp_matches(&ws) {
+        return;
+    }
+    let Some(first_caller) = crate::cdo_goldens::cases(&ws, "first-caller") else {
         return;
     };
     let top = ws.parent().unwrap().to_path_buf();
@@ -1132,8 +1140,8 @@ pub(crate) fn cdo_impact_ratchets() {
             // `diff.algorithm` would otherwise pick the hunks: with git's
             // default (myers) the same range gives other root and line counts.
             "--diff-algorithm=histogram",
-            "bc3ccb18~5",
-            "bc3ccb18",
+            "HEAD~5",
+            "HEAD",
             "--",
             "Cloud",
         ])
@@ -1224,9 +1232,10 @@ pub(crate) fn cdo_impact_ratchets() {
             ("impact routine: local tests", count(&r["tests"]["local"])),
         ],
     );
-    assert_eq!(
-        r["up"]["callers"]["first"][0]["display"],
-        "Codeunit \"CDO Telemetry\"::QueueUpload"
+    // `assert!`, not `assert_eq!`: the message prints no row of the private case file.
+    assert!(
+        r["up"]["callers"]["first"][0]["display"] == first_caller[0][0].expose(),
+        "first-caller, row 1: another caller is first"
     );
     assert_eq!(r["tests"]["status"], "reached");
     assert_eq!(r["tests"]["nearest"]["hops"], 1);
@@ -1237,7 +1246,10 @@ pub(crate) fn cdo_impact_ratchets() {
         .map(|t| t["codeunit"].as_str().unwrap())
         .collect();
     // The pinned count of local tests, all of one codeunit.
-    assert_eq!(names.len(), count(&r["tests"]["local"]));
+    assert!(
+        names.len() == count(&r["tests"]["local"]),
+        "the tests to run first are not as many as the local ones"
+    );
     assert!(
         names.iter().all(|n| *n == names[0]),
         "the tests to run first are not the local ones"

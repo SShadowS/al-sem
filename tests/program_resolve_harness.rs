@@ -30,6 +30,10 @@ use al_sem::snapshot::{AppId, ParsedFile, ParsedUnit, Provenance, TrustTier};
 mod cdo;
 use cdo::cdo_ws_or_enforce;
 
+#[path = "common/cdo_goldens.rs"]
+#[allow(dead_code)] // only its counts are used here
+mod cdo_goldens;
+
 #[path = "common/regen.rs"]
 mod regen;
 
@@ -2796,10 +2800,6 @@ fn cdo_compiler_audit_explains_every_disagreement() {
         Some(&deanon),
     );
     enforce_audit_ran(audit.golden_loaded, audit.agree);
-    eprintln!(
-        "compiler audit: compiler {} program {} agree {} disagreements {:#?} digest {}",
-        audit.compiler_pairs, audit.program_pairs, audit.agree, audit.disagreements, audit.digest
-    );
     assert!(
         audit.unexplained.is_empty(),
         "{} disagreeing pair(s) no verdict explains (a resolver bug to fix, or a new \
@@ -2812,110 +2812,84 @@ fn cdo_compiler_audit_explains_every_disagreement() {
     // a lost compiler limit, a new pair of a known shape still needs a look.
     use al_sem::program::resolve::compiler_golden::{Side, Verdict};
     use al_sem::program::resolve::compiler_oracle::EdgeClass;
-    let expected: std::collections::BTreeMap<_, usize> = [
+    let kinds = std::collections::BTreeSet::from([
         (
-            (
-                Side::CompilerOnly,
-                EdgeClass::Call,
-                Some(Verdict::SubscriberAttribute),
-            ),
-            22,
+            Side::CompilerOnly,
+            EdgeClass::Call,
+            Some(Verdict::SubscriberAttribute),
         ),
         (
-            (
-                Side::CompilerOnly,
-                EdgeClass::Trigger,
-                Some(Verdict::RunTriggerFalse),
-            ),
-            145,
+            Side::CompilerOnly,
+            EdgeClass::Trigger,
+            Some(Verdict::RunTriggerFalse),
         ),
         (
-            (
-                Side::ProgramOnly,
-                EdgeClass::Call,
-                Some(Verdict::InactivePreprocArm),
-            ),
-            2,
+            Side::ProgramOnly,
+            EdgeClass::Call,
+            Some(Verdict::InactivePreprocArm),
         ),
-        // 147 -> 409 on 2026-10-31 (pair lists diffed at 2a34ae70 and
-        // 2efe7b6a; 262 new, 0 gone). The compiler graph has no run edges (A1
-        // in docs/al-compiler-callgraph-holes.md), so every program run pair is
-        // program-only. 224 new pairs reach a page's or report's lifecycle
-        // triggers besides its entry trigger (354f4618: OnAfterGetCurrRecord 82,
-        // OnAfterGetRecord 67, OnQueryClosePage 26, OnInit 17, OnClosePage 11,
-        // OnNewRecord 9, OnPreDataItem/OnPostDataItem/OnPostReport 4 each), and
-        // 38 reach an OnOpenPage not reached before, chiefly of the page
-        // `Page.Run(0, Rec)` opens: the lookup page of `Rec`'s table (1176934a
-        // workspace tables, cb4e95b3 dependency tables; e.g. CDOSetupWizard's
-        // drill-downs open Posted Sales Shipments, 142). The trigger list is
+        // The compiler graph has no run edges (A1 in
+        // docs/al-compiler-callgraph-holes.md), so every program run pair is
+        // program-only. A run reaches the object's lifecycle triggers besides its
+        // entry trigger, a report's request-page triggers too, and
+        // `Page.Run(0, Rec)` the lookup page of `Rec`'s table. The trigger list is
         // `resolver::run_triggers` (may-execute; OnNewRecord runs only when the
         // page starts a new record, e.g. a card opened on an empty set).
-        // Measured steps: 321 at 354f4618, 330 at e18f5053, 409 at c252ddc8.
-        // 409 -> 415 (2026-11-11, ENG-07: a run reaches its report's request-page
-        // triggers; pair lists diffed with the request-page names switched off, 6
-        // new, 0 gone, all to a request page's OnOpenPage): CDO Customer Setup
-        // List and CDO Customer List `OnAction` -> report "CDO Update Customer
-        // Setup" (6175277), and the four warehouse action pages' (6175357,
-        // 6175358, 6175362, 6175363) `CreateInventoryPick`/`CreateInventoryPutAway`
-        // -> Base App report 7323 "Create Invt Put-away/Pick/Mvmt".
+        (Side::ProgramOnly, EdgeClass::Run, Some(Verdict::ObjectRun)),
+        // The compiler has no Validate trigger edges (A10/A11). A table
+        // extension field's `OnBeforeValidate`/`OnAfterValidate` counts too.
         (
-            (Side::ProgramOnly, EdgeClass::Run, Some(Verdict::ObjectRun)),
-            415,
+            Side::ProgramOnly,
+            EdgeClass::Trigger,
+            Some(Verdict::ValidateTrigger),
         ),
-        // 40 -> 41 and 8 -> 10 (3cb3d4ea, G41: a report dataitem trigger's bare
-        // record calls work on the dataitem's record). CDO Update Customer
-        // Setup's and CDO Update Vendor Setup's dataitem `OnAfterGetRecord` call
-        // a bare `Modify(true)` (Customer / Vendor `OnModify`, 2 pairs) and
-        // `Validate("CDO Automatic statement", ..)` (the table extension field's
-        // `OnValidate`, 1 pair).
-        // 41 -> 43 (2026-11-13, ENG-15: a table extension's OnBefore/OnAfter
-        // triggers run): CDO codeunit 6175338 `InitRecurringDailyJob`
-        // and 6175405 `EnqueueOnHold` validate Job Queue Entry
-        // fields whose Base App table extension 472 "Job Queue Entry Ext."
-        // declares a field `OnAfterValidate`; the compiler has no Validate
-        // trigger edges (A10/A11), so both pairs are program-only.
+        // A report dataitem trigger's bare record calls work on the dataitem's
+        // record.
         (
+            Side::ProgramOnly,
+            EdgeClass::Trigger,
+            Some(Verdict::UnqualifiedRecordOp),
+        ),
+        (
+            Side::ProgramOnly,
+            EdgeClass::Event,
+            Some(Verdict::PlatformPageEvent),
+        ),
+        // #28: the first line of every agreeing pair is compared too. A Trigger
+        // pair starts later in the program when the compiler's first line is a
+        // RunTrigger-false `Insert()` the program excludes and a later
+        // `Insert(true)` is the program's first.
+        (
+            Side::FirstLineDiffers,
+            EdgeClass::Trigger,
+            Some(Verdict::RunTriggerFalse),
+        ),
+    ]);
+    assert!(
+        audit.disagreements.keys().eq(&kinds),
+        "the kinds of disagreement: {:?}",
+        audit.disagreements.keys().collect::<Vec<_>>()
+    );
+    let names: Vec<(String, usize)> = audit
+        .disagreements
+        .iter()
+        .map(|((side, class, verdict), n)| {
+            let verdict = verdict.expect("no unexplained pair, checked above");
             (
-                Side::ProgramOnly,
-                EdgeClass::Trigger,
-                Some(Verdict::ValidateTrigger),
-            ),
-            43,
-        ),
-        (
+                format!("compiler audit: {side:?} {class:?} {verdict:?}"),
+                *n,
+            )
+        })
+        .chain([
             (
-                Side::ProgramOnly,
-                EdgeClass::Trigger,
-                Some(Verdict::UnqualifiedRecordOp),
+                "compiler audit: compiler pairs".into(),
+                audit.compiler_pairs,
             ),
-            10,
-        ),
-        (
-            (
-                Side::ProgramOnly,
-                EdgeClass::Event,
-                Some(Verdict::PlatformPageEvent),
-            ),
-            5,
-        ),
-        // #28: the first line of every agreeing pair is compared too. Two
-        // Trigger pairs start later in the program, both because the compiler's
-        // first line is a RunTrigger-false `Insert()` the program excludes:
-        // CDOMailManagement.GetBodyAndCID (an `Insert()`, then the
-        // program's first `Insert(true)`) and
-        // CDOEMailTemplateManagement.GetDocumentAttachments (the same).
-        (
-            (
-                Side::FirstLineDiffers,
-                EdgeClass::Trigger,
-                Some(Verdict::RunTriggerFalse),
-            ),
-            2,
-        ),
-    ]
-    .into();
-    assert_eq!(audit.disagreements, expected);
-    assert_eq!((audit.compiler_pairs, audit.agree), (7045, 6878));
+            ("compiler audit: agreeing pairs".into(), audit.agree),
+        ])
+        .collect();
+    let counts: Vec<(&str, usize)> = names.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+    cdo_goldens::check_counts(&ws, &counts);
 
     let again = run_compiler_audit(
         &shared.ctx,
@@ -10308,25 +10282,21 @@ fn dependency_body_unknown_ceiling_on_cdo() {
         h.unknown,
         CDO_DEPENDENCY_BODY_UNKNOWN_CEILING,
     );
-    // Dependency `ambiguousResolved` (closed overload candidate sets): 863 at
-    // the start of S9.0e, 710 before the `#if` split-header fix, 716 after it
-    // (calls seeing both arms of one routine), 710 again once overload
-    // selection narrows candidates to the call's build, 679 once an enum
-    // value argument types as its enum (S9.5c; 20 of the 31 sites checked
-    // against the compiler graph, all on the Enum overload, the other 11 are
-    // repeat calls the graph keeps one edge for), 459 once an exact match beats
-    // a conversion and a sole applicable overload binds (S9.5c; all 220 sites
-    // checked against the compiler graph: 178 on the compiler's overload at the
-    // same line, 42 repeat calls on an overload the compiler binds from that
-    // file, 0 wrong). A rise is lost precision; list the sites with `--sites`
-    // (`ambiguousSites`).
-    const CDO_DEPENDENCY_BODY_AMBIGUOUS_CEILING: usize = 459;
-    assert!(
-        h.ambiguous_resolved <= CDO_DEPENDENCY_BODY_AMBIGUOUS_CEILING,
-        "dependency-body ambiguousResolved edges {} exceed the ceiling {}; list them \
-         with `aldump --dependency-bodies-stats --sites` (`ambiguousSites`)",
-        h.ambiguous_resolved,
-        CDO_DEPENDENCY_BODY_AMBIGUOUS_CEILING,
+    // Dependency `ambiguousResolved` (closed overload candidate sets). It fell
+    // when overload selection narrowed candidates to the call's build, when an
+    // enum value argument typed as its enum, and when an exact match beat a
+    // conversion and a sole applicable overload bound (S9.5c, checked against the
+    // compiler graph). A rise is lost precision; list the sites with `aldump
+    // --dependency-bodies-stats --sites` (`ambiguousSites`). No room: the same
+    // engine gives the same count on the pinned workspace.
+    let ws = cdo_ws_or_enforce().expect("the shared context has read it");
+    cdo_goldens::check_ceilings(
+        &ws,
+        &[(
+            "dependency bodies: ambiguousResolved",
+            h.ambiguous_resolved,
+            0,
+        )],
     );
 }
 
@@ -10334,40 +10304,18 @@ fn dependency_body_unknown_ceiling_on_cdo() {
 /// that are closed over a non-extensible source enum, by production's rule
 /// (`calls::closed_interface_sites`: every row's meta edge has non-empty
 /// `closed_over`), cross-checked against the snapshot's `openWorld: false`
-/// rows. Measured 2026-10-24 on branch 200d679c, the pinned CDO baseline
-/// (`/work/bench/264/cdo-after/REPORT.md`, M2): 12 of 318 interface sites, every
-/// one source-checked:
-/// - a codeunit of the workspace itself
-///   (a dependency interface over a dependency enum,
-///   an own call with a named return);
-/// - document codeunits of a dependency
-///   (a dependency interface over a dependency enum,
-///   a parameter of the enum type);
-/// - a codeunit of the publisher's system app
-///   (an interface of that app over its enum, a
-///   global enum variable);
-/// - System App `CopilotCapabilityImpl.Codeunit.al:121` (`AI Service Name` over
-///   `Azure AI Service Type`, a parameter);
-/// - Base App `ICInboxOutboxMgt.Codeunit.al:3416`, `:3445`, `:3558`
-///   (`IC Data Exchange` over `IC Data Exchange Type`, a table field).
+/// rows. Every closed site was checked against the source. Shapes among them: an
+/// own call with a named return, a parameter of the enum type (System App
+/// `CopilotCapabilityImpl`: `AI Service Name` over `Azure AI Service Type`), a
+/// global enum variable, a table field, and a variable assigned from one (Base
+/// App `ICInboxOutboxMgt`: `IC Data Exchange` over `IC Data Exchange Type`). An
+/// extensible enum leaves a site open (System App `EmailAccountImpl`: `Email
+/// Connector`).
 ///
-/// 29 of 338 since 2026-10-28 (site lists diffed at 2a34ae70 and 2efe7b6a: 20
-/// new interface sites, 0 gone; 29 of 337 at 354f4618, 338 by c252ddc8). No
-/// site changed state: the cross-app model holds the dependency code the
-/// workspace demands, and the object-run lifecycle (354f4618: a run reaches
-/// OnAfterGetRecord and the dataitem triggers too) demands more Base
-/// Application code. The 17 new closed sites are the same `IC Data Exchange`
-/// over `IC Data Exchange Type` (`Extensible = false`) family as the
-/// `ICInboxOutboxMgt` sites above, each from a variable assigned
-/// `<IC Partner>."Data Exchange Type"`: `ICInboxOutboxMgt.Codeunit.al:2466`,
-/// `:2474`, `:2545`, `:2629`, `:2767`; `ICInboxOutboxSubscribers.Codeunit.al:59`,
-/// `:66`; `MoveICTranstoPartnerComp.Report.al:267`-`:280` (10 sites). The 3 new
-/// open sites are open as they should be: System App
-/// `EmailAccountImpl.Codeunit.al:219`, `:221` (`Email Connector`, an
-/// extensible enum) and `NoSeries.Page.al:342` (`No. Series - Single`).
-///
-/// A change of this number is a change of which sites close: re-triage them
-/// against the source before re-pinning (both directions).
+/// The cross-app model holds the dependency code the workspace demands, so more
+/// demanded code brings more sites. A change of the counts is a change of which
+/// sites exist or close: re-triage them against the source before re-pinning
+/// (both directions).
 #[test]
 fn cdo_i264_closed_interface_site_census() {
     let Some(ws) = cdo_ws_or_enforce() else {
@@ -10396,9 +10344,9 @@ fn cdo_i264_closed_interface_site_census() {
         .iter()
         .filter(|r| r.status == "polymorphic" && r.open_world == Some(false))
         .count();
-    assert_eq!(
-        snapshot_closed,
-        closed.len(),
+    // No failure text gives the pinned count away, so none lists the sites either.
+    assert!(
+        snapshot_closed == closed.len(),
         "snapshot vs closed_interface_sites"
     );
     let interface_sites: std::collections::BTreeSet<&str> = model
@@ -10408,10 +10356,12 @@ fn cdo_i264_closed_interface_site_census() {
         .filter(|e| e.dispatch_kind == al_sem::program::model::taxonomy::DispatchKind::Interface)
         .map(|e| e.callsite_id.as_str())
         .collect();
-    assert_eq!(
-        (closed.len(), interface_sites.len()),
-        (29, 338),
-        "closed interface sites (of all interface sites) on CDO; closed: {closed:#?}"
+    cdo_goldens::check_counts(
+        &ws,
+        &[
+            ("interface sites: closed", closed.len()),
+            ("interface sites: all", interface_sites.len()),
+        ],
     );
 }
 

@@ -473,6 +473,14 @@ line says so where it was not asked, or where it answered right.
   that runs after the procedure.
 - `impact`'s base cache is rebuilt once.
 
+### Changed (TLS-522: tests read their counts and cases from the private golden store)
+
+- The repo's manifest names each file of the store by its hash. Every stored file carries a random salt line, so a hash
+  says nothing about the content. An unchanged answer keeps its file at a re-mint.
+- A re-mint only lowers a ceiling; one that would rise needs a new name. A missing or empty case file, or a file with no
+  salt line or two, fails the test.
+- A branch whose goldens were minted before this change must rebase and mint again.
+
 ### Changed (ENG-1302: an object named with its namespace is the one of that namespace)
 
 - `Codeunit::Mill.Crane`, `Page::Mill.Board`, `Database::Mill.Crate` and `part(Sub; Mill.Board)` are now read with their

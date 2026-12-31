@@ -143,34 +143,10 @@ fn calls(
     ]
 }
 
-/// Final CDO review, item 1: IssueReminder's `writes-table:Data Exch.` is
-/// `unknown` with many blockers (2026-11-05, `bc3ccb18`); one line each was
-/// 47,875 bytes, over the 40 KiB inline cap.
 const DATA_EXCH: &str = "Data Exch.";
 
-/// The table of design §1 item 9: query lists `Modify` operations on it the
-/// capability cone rules out under literal arguments.
+/// The table the `write-agreement` cases ask about.
 const LOG_ATTACHMENT: &str = "CDO Log Attachment";
-
-/// IssueReminder's `Modify` operations on [`LOG_ATTACHMENT`] (design §1
-/// item 9): in `CDO E-Mail Log::DeleteLogAndAttachmentData`,
-/// `CDO Log Attachment::MoveToFilesystem`
-/// and `::MoveToAzureBlob`. Every route from IssueReminder passes
-/// `OnInsert = true` into `MoveEMailToFile`, which exits before them; the
-/// cone drops them, query's per-operation rows (L4, no literal pass) list
-/// them.
-const LOG_ATTACHMENT_MODIFIES: &[&str] = &[
-    "98e44272062b13c6/a3c756ee42ea8c1596505540f26e96e75c254da4a710a10e874e7d8436202861/op2",
-    "98e44272062b13c6/ad4dd41f5631121196e1bf00583864d95520cfdfc2b166858cba1c696af4369b/op1",
-    "98e44272062b13c6/fe793a463cda533b7d5b791521249214b63f6696b25b1b5dd00cdf0b4519c6f3/op1",
-];
-
-/// ENG-762 (presentation note §7 (c)): the operations query's per-operation rows list (no
-/// literal pass there) on a table the cone names for the root only as a conditional row
-/// (`effects.conditional`): the one stated difference beside [`LOG_ATTACHMENT_MODIFIES`],
-/// pinned by operation id: the `CDO Queue Entry` Insert in `QueueMailCombined`.
-const CONDITIONAL_LITERAL_DEAD_OPS: &[&str] =
-    &["98e44272062b13c6/c5906af863434b1023a709cfc48078c7ce74a9a254836f050849b5b609ef2042/op1"];
 
 /// MCP output wave 3a, the cross-tool agreement's query leg on CDO (design
 /// §7 as decided in §12): for each routine, every table the cone's physical
@@ -178,20 +154,34 @@ const CONDITIONAL_LITERAL_DEAD_OPS: &[&str] =
 /// query effects' writes (its per-operation rows or the cone's entry
 /// points); query's writes beyond entry points are explain's, table for
 /// table; and today no table query's per-operation rows write may persist
-/// is outside the cone (measured 2026-11-04 on `bc3ccb18`: IR 15 own, 131
-/// beyond; RR 13 own, 396 beyond). A future extra must name its substrate
-/// difference here. The leg is per table; per operation kind query may
-/// list more, and the `CDO Log Attachment` case pins the one stated
-/// difference (literal-dead in the cone) by its exact operation ids:
-/// query's IR rows hold exactly [`LOG_ATTACHMENT_MODIFIES`] as its `Modify`
-/// rows on the table, explain names no `DB_MODIFY` on it (own or beyond),
-/// the table is still a physical write of both (its `DeleteAll` and
-/// `Insert`), and prove answers `yes` with no `DB_MODIFY` evidence.
+/// is outside the cone. A future extra must name its substrate difference
+/// here. The leg is per table; per operation kind query may list more: its
+/// per-operation rows have no literal pass, the cone drops what a literal
+/// argument rules out.
+///
+/// The private case file `write-agreement` pins the stated differences by exact
+/// operation id, one `<kind> <value>` row each: `modify` (query's `Modify` rows on
+/// [`LOG_ATTACHMENT`], none of them in explain), `row` (the kinds explain and prove
+/// do name on it), `answer` (prove's), and `conditional` (ENG-762: operations on a
+/// table the cone names for the root only as a conditional row).
 #[test]
 fn cdo_query_effects_writes_agree_with_the_cone() {
     let Some(a) = cdo_answers() else {
         return;
     };
+    let Some(cases) = crate::cdo_goldens::cases(&a.ws, "write-agreement") else {
+        return;
+    };
+    let case = |kind: &str| -> Vec<&str> {
+        let values: Vec<&str> = cases
+            .iter()
+            .filter(|r| r[0].expose() == kind)
+            .map(|r| r[1].expose())
+            .collect();
+        assert!(!values.is_empty(), "write-agreement: no `{kind}` row");
+        values
+    };
+    let conditional_ops = case("conditional");
     let doc = |label: &str, call: &str| -> Value {
         crate::as_v3(
             serde_json::from_str(&a.answers[&format!("{label} {call}")].stdout).expect("JSON"),
@@ -215,7 +205,10 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
         let (e_own, e_beyond) =
             crate::output_invariants::explain_physical_tables(&explain["cards"][0]);
         let (q_own, q_beyond) = crate::output_invariants::query_write_tables(&query);
-        assert_eq!(q_beyond, e_beyond, "{label}: query's beyond is explain's");
+        assert!(
+            q_beyond == e_beyond,
+            "{label}: query's beyond is not explain's"
+        );
         let missing: Vec<&String> = e_own
             .iter()
             .chain(&e_beyond)
@@ -230,7 +223,7 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
         let mut stated: std::collections::BTreeSet<String> = Default::default();
         for e in query["payload"]["effects"].as_array().unwrap() {
             if let Some(op) = e["operationId"].as_str()
-                && CONDITIONAL_LITERAL_DEAD_OPS.contains(&op)
+                && conditional_ops.contains(&op)
             {
                 stated_ops.push(op.to_string());
                 stated.extend(e["tableId"].as_str().map(String::from));
@@ -273,15 +266,17 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
         let e_block = crate::output_invariants::beyond_block(
             &a.answers[&format!("{label} explain human")].stdout,
         );
-        assert_eq!(block, e_block, "{label}: the beyond section");
+        // Not the texts: explain's is part of a private golden.
+        assert!(block == e_block, "{label}: the beyond section");
     }
     stated_ops.sort_unstable();
     stated_ops.dedup();
-    assert_eq!(
-        stated_ops, CONDITIONAL_LITERAL_DEAD_OPS,
-        "the stated conditional operations, each found"
+    // `assert!`, not `assert_eq!`: no message prints a row of the private case file.
+    assert!(
+        stated_ops == conditional_ops,
+        "write-agreement: the stated operations are not the `conditional` rows"
     );
-    // The CDO Log Attachment case (IssueReminder).
+    // The [`LOG_ATTACHMENT`] cases.
     let query = doc("IssueReminder", "query effects json");
     let explain = doc("IssueReminder", "explain json");
     let mut modifies: Vec<&str> = query["payload"]["effects"]
@@ -292,7 +287,10 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
         .filter_map(|e| e["operationId"].as_str())
         .collect();
     modifies.sort_unstable();
-    assert_eq!(modifies, LOG_ATTACHMENT_MODIFIES, "query's Modify rows");
+    assert!(
+        modifies == case("modify"),
+        "write-agreement: query's Modify rows are not the `modify` rows"
+    );
     let mut explain_types: Vec<&str> = Vec::new();
     for w in explain["cards"][0]["effects"]["writes"].as_array().unwrap() {
         let names_it = w["table"] == LOG_ATTACHMENT
@@ -304,14 +302,16 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
         }
     }
     explain_types.sort_unstable();
-    assert_eq!(
-        explain_types,
-        ["DB_DELETE", "DB_INSERT"],
-        "explain's rows on the table"
+    assert!(
+        explain_types == case("row"),
+        "write-agreement: explain's rows on the table are not the `row` rows"
     );
     let prove = doc("IssueReminder", "prove writes-table log-attachment json");
     let r = &prove["payload"]["result"];
-    assert_eq!(r["answer"], "yes", "{r}");
+    assert!(
+        r["answer"] == case("answer")[0],
+        "write-agreement: prove's answer is not the `answer` row"
+    );
     let mut types: Vec<&str> = r["evidence"]
         .as_array()
         .unwrap()
@@ -319,7 +319,10 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
         .filter_map(|e| e["type"].as_str())
         .collect();
     types.sort_unstable();
-    assert_eq!(types, ["DB_DELETE", "DB_INSERT"], "prove's evidence");
+    assert!(
+        types == case("row"),
+        "write-agreement: prove's evidence is not the `row` rows"
+    );
 }
 
 /// TLS-75: the tests that ask the CDO model, one server for all of them. Each
@@ -334,7 +337,7 @@ const CDO_SERVER_USERS: &[&str] = &[
     "cdo_explain_digest_and_prove_give_one_table_answer",
     "cdo_round2_size_ratchets",
     "cdo_test_selection_ratchets",
-    "cdo_run_report_id_lists_calc_sales_disc_commits",
+    "cdo_far_commit_sites_are_listed",
 ];
 
 static CDO_SERVER: OnceLock<std::sync::Mutex<(Option<Server>, usize)>> = OnceLock::new();
@@ -374,6 +377,7 @@ pub(crate) fn with_cdo_server(
 
 /// The workspace-relative path of the `.al` file declaring `object` (as `table "X"`; a file
 /// starts with its object). The repo is public, so the baseline's paths never stand in it.
+#[track_caller]
 pub(crate) fn cdo_file(ws: &std::path::Path, object: &str) -> String {
     let (kind, name) = object.split_once(' ').expect("kind and name");
     let mut found = Vec::new();
@@ -397,7 +401,8 @@ pub(crate) fn cdo_file(ws: &std::path::Path, object: &str) -> String {
             }
         }
     }
-    assert_eq!(found.len(), 1, "one file declares {object}");
+    // Not its name: it may come from a private case file.
+    assert_eq!(found.len(), 1, "one file declares the object asked for");
     found.remove(0)
 }
 
@@ -412,7 +417,7 @@ pub(crate) fn cdo_first_commit(ws: &std::path::Path, object: &str, procedure: &s
         .enumerate()
         .skip_while(|(_, l)| !l.contains(&header))
         .find(|(_, l)| l.trim() == "Commit();")
-        .unwrap_or_else(|| panic!("a Commit below {procedure}"))
+        .expect("a Commit below the procedure asked for")
         .0;
     format!("{file}:{}", line + 1)
 }
@@ -577,13 +582,14 @@ fn cdo_digest_summary_is_small_and_lists_the_routine() {
             let key = format!("{label} digest {format}");
             let ans = &a.answers[&key];
             let s = &ans.envelope["summary"];
+            // No message prints the summary: it is a private golden.
             let bytes = s.to_string().len();
             if s.is_null() || bytes > al_sem::engine::batch::output::SUMMARY_CAP_BYTES {
-                failures.push(format!("{key}: summary of {bytes} bytes: {s}"));
+                failures.push(format!("{key}: no summary, or one over the cap"));
             }
             if s["routinesListed"] != 1 || s["rootsResolved"] != 1 || s.get("countsOnly").is_some()
             {
-                failures.push(format!("{key}: the one routine is not listed in full: {s}"));
+                failures.push(format!("{key}: the one routine is not listed in full"));
             }
             if ans.result_text.len() > 40_000 {
                 failures.push(format!(
@@ -688,7 +694,7 @@ fn cdo_every_spilled_answer_carries_a_small_summary() {
         let s = &ans.envelope["summary"];
         let bytes = s.to_string().len();
         if !s.is_object() || bytes > al_sem::engine::batch::output::SUMMARY_CAP_BYTES {
-            failures.push(format!("{key}: summary of {bytes} bytes: {s}"));
+            failures.push(format!("{key}: no summary, or one over the cap"));
         }
         if ans.result_text.len() > 40_000 {
             failures.push(format!("{key}: result of {} chars", ans.result_text.len()));
@@ -702,40 +708,15 @@ fn cdo_every_spilled_answer_carries_a_small_summary() {
 }
 
 /// T-W2-15, the digest size ratchet (owner decision 2026-11-04, spec §9 q1):
-/// the default 3.x digest JSON (pretty) of IssueReminder and RunReportID is at
-/// most 1,310,000 bytes whole and at most 760,000 bytes as its core (the
-/// document without `eventsByPublisher`, every event name kept by O2),
-/// pinned to the CDO baseline `bc3ccb18`. A change that grows either past its
-/// budget fails here; one that shrinks it far may lower the budget.
-///
-/// Raised 2026-11-06 (F1, record operations raise their table's platform
-/// events) from 1,250,000 / 720,000: IssueReminder's cone now holds the
-/// subscribers of the table events it raises, its digest measured 1,293,230
-/// bytes whole and 744,546 core (+3.5%). The owner's ratchet: confirmed by
-/// the owner on 2026-11-06.
-///
-/// Raised again 2026-11-06 (output validation V3, digest 3.1.0: routine rows
-/// gain `signature`, `member`, `selector`, `handle`, and every display is the
-/// one routine display) from 1,310,000 / 760,000: IssueReminder measured
-/// 1,347,484 bytes whole and 798,800 core (+4.2% / +7.3%). The owner's
-/// ratchet: accepted by the owner on 2026-11-06 as the new budget.
-///
-/// Core raised 2026-12-19 (ENG-691, the AL a builtin hands over) from 820,000:
-/// new conditional platform-event crossings into the System App's `Filter
-/// Tokens Impl.` (`DoMake*Filter`, from workspace `SetFilter` calls whose text
-/// is unseen) and into another app's code (its `Round` and `SetFilter` calls) add
-/// entries; IssueReminder's core measured 817,815 -> 831,513 (+1.67 %), whole
-/// 886,319. Approved by the orchestrator (2026-12-19), ~1 % margin.
-///
-/// Core raised 2026-12-25 (ENG-345, platform calls that can fail) from 840,000: IssueReminder's
-/// core measured 816,111 -> 840,133 (+2.9 %), whole 892,941. New are the places of errors that
-/// depend on a value (`moreSitesForSomeValues`), and the calls into dependencies and the routines
-/// that reach them. Approved by the orchestrator (2026-12-25), 2 % margin.
+/// the default digest JSON (pretty) of each routine, whole and as its core (the
+/// document without `eventsByPublisher`, every event name kept by O2), stays
+/// within its size of the last re-mint plus [`SIZE_ROOM`]. A change that grows
+/// either further fails here and needs the orchestrator's yes: see
+/// [`size_name`].
 #[test]
 fn cdo_digest_json_fits_its_size_budgets() {
     let Some(a) = cdo_answers() else { return };
-    const WHOLE: usize = 1_380_000;
-    const CORE: usize = 857_000;
+    let mut sizes = Vec::new();
     fn strip(v: &mut Value) {
         match v {
             Value::Object(m) => {
@@ -752,13 +733,33 @@ fn cdo_digest_json_fits_its_size_budgets() {
         assert_eq!(v["schemaVersion"], "5.5.0", "{label}");
         strip(&mut v);
         let core = serde_json::to_string_pretty(&v).unwrap().len() + 1;
-        eprintln!(
-            "{label}: digest JSON {} bytes (budget {WHOLE}), core {core} bytes (budget {CORE})",
-            doc.len()
-        );
-        assert!(doc.len() <= WHOLE, "{label}: {} > {WHOLE}", doc.len());
-        assert!(core <= CORE, "{label}: core {core} > {CORE}");
+        sizes.push((size_name(&format!("{label} digest json: bytes")), doc.len()));
+        sizes.push((size_name(&format!("{label} digest json: core bytes")), core));
     }
+    check_sizes(&a.ws, &sizes);
+}
+
+/// The room of a pinned size, in percent: our own wording moves it.
+const SIZE_ROOM: usize = 2;
+
+/// Sizes that had to rise past their room: `(size, the card with the reason)`. A ceiling in
+/// the private store never rises under its old name ([`crate::cdo_goldens::check_ceilings`]),
+/// so the card becomes part of the name and the rise shows in the public diff.
+const RISEN: &[(&str, &str)] = &[];
+
+pub(crate) fn size_name(size: &str) -> String {
+    match RISEN.iter().find(|(s, _)| *s == size) {
+        Some((_, card)) => format!("{size} ({card})"),
+        None => size.to_string(),
+    }
+}
+
+pub(crate) fn check_sizes(ws: &std::path::Path, sizes: &[(String, usize)]) {
+    let sizes: Vec<_> = sizes
+        .iter()
+        .map(|(n, c)| (n.as_str(), *c, SIZE_ROOM))
+        .collect();
+    crate::cdo_goldens::check_ceilings(ws, &sizes);
 }
 
 /// W2-2 gap (a), T-W2-16 leg 2 on CDO: explain's and digest's
@@ -899,152 +900,24 @@ const RENDERED: &[(&str, &str)] = &[
     ("digest human", "digest.human.txt"),
 ];
 
-/// Per routine and call, the size ratchet (T-W2-15): lines and bytes of the
-/// whole human output, measured 2026-11-05 on `bc3ccb18` with about 10%
-/// headroom (explain IR 127 lines / 32,433 B, RR 139 / 37,671; query
-/// effects IR 62 / 20,901, RR 70 / 24,677; touches 11 / 2.2 KB; digest
-/// human IR 113 / 30,687, RR 123 / 35,392). A number may go down freely; up
-/// only by editing it here with the reason. The plan's targets hold under
-/// every one: explain ≤ 150 lines, query effects ≤ 100, touches ≤ 20.
-///
-/// Raised 2026-11-06 by output validation V3 (spec 2026-11-06 §2.1: every
-/// occurrence of an overloaded name prints its full parameter types, names
-/// are AL-quoted, dependency objects carry their number): measured explain
-/// IR 136 lines / 39,169 B, RR 145 / 45,058; digest human IR 120 / 36,991,
-/// RR 126 / 42,077 (of RR's explain growth, 5,295 B are parameter lists,
-/// ~700 B dependency numbers, ~670 B quotes). Lines did not grow.
-fn ratchet(label: &str, call: &str) -> Budget {
-    let (lines, bytes) = match (label, call) {
-        // Output validation V5 (§7.5, owner decision 2026-11-06): the path
-        // segment listing adds lines while removing bytes (one line per
-        // shared run, each path printing `[Sn]` instead of its hops):
-        // IssueReminder 142 lines / 32,926 B, RunReportID 155 / 37,461 B
-        // (were 140 / 43,000 and 150 / 49,500).
-        // Round-2 W4 (G41, G45): object names AL-quoted everywhere, the
-        // `calls:` line in the one display with `called at`, path hops with
-        // their location's role: IssueReminder 142 lines / 34,031 B,
-        // RunReportID 155 / 38,844 B (2026-11-07).
-        // r3 §7 R1, R4, R5 (2026-11-08): the publisher assumption in one
-        // sentence (its universe and the site it rules out, +~180 B), the
-        // replayed routes' guard counts in place of class labels on the
-        // `COMMIT at` and kind-family places, and `starts by:` printing whole
-        // statements: RunReportID 152 lines / 39,049 B (was 38,706).
-        // r4 final c05 (2026-11-09): a route's guard words count the
-        // enclosing conditions (loops included) and the earlier exits apart
-        // (`(14 guards on the route, 0 evaluated; 3 earlier exits, 1
-        // evaluated)`), so the tools agree with `prove --site`'s count:
-        // RunReportID 152 lines / 39,763 B.
-        // ENG-10 (2026-11-12): one `not raised: 12 try calls' write-refusal
-        // errors` line, the 12 refusal rows no try call may raise counted
-        // apart from the caught errors: IssueReminder 34,585 B (was 34,480).
-        // ENG-159 (2026-11-20): the sound rule for records kept elsewhere (owner-approved
-        // precision drop) — IssueReminder may write x2.1 the tables, and literal arguments
-        // rule none out, so more reach is listed: 144 lines, 37,933 B. ENG-161's escape facts
-        // should win the tables back; bring this down then.
-        // ENG-762 (2026-12-22): the configured-workflow block +1,786 B; the
-        // callers assumption in the analysis line +271 B; everything else
-        // -696 B. 39,407 B.
-        // ENG-1026 (2026-12-24): one table's insert is on a record a caller handed over as
-        // temporary, so the card names the table's other write, whose path is longer.
-        // Room of 2 % (2026-12-26): 39,765 B.
-        ("IssueReminder", "explain human") => (145, 40_600),
-        // ENG-762 (2026-12-22): the configured-workflow block +1,485 B; the
-        // callers assumption in the analysis line +271 B; everything else
-        // +1,068 B: two commit paths are longer without the workflow's
-        // edges, and the errors only a workflow lets out get a line.
-        // 161 lines, 42,621 B.
-        // 2026-12-26: 160 lines, 42,695 B. The bytes are bounded by the inline cap's margin
-        // (`cdo_explain_cards_stay_inline_with_a_margin`), not by measured + 2 %.
-        ("RunReportID", "explain human") => (164, 43_000),
-        (_, "explain human") => (30, 2_500),
-        ("IssueReminder", "query effects human") => (70, 23_000),
-        ("RunReportID", "query effects human") => (80, 27_000),
-        (_, "query effects human") => (20, 2_000),
-        // Callers through dependency code (design 2026-11-06 r2): RunReportID's
-        // touches now lists its 2 code callers through Document Sending
-        // Profile with folded witnesses, and the configured count (16 lines,
-        // 3,683 B on 2026-11-06; before 11 / 2.2 KB).
-        // Output validation V2: the tier words (`[via-dependency]`,
-        // `[via-configuration]` and why a configured caller is a candidate)
-        // add ~100 B (4,201 B on 2026-11-06).
-        // Round-2 fix, RecordRef on a literal table (2026-11-07): `CDO File`'s
-        // `GetNextEntryNo` read joins the rows (its RecordRef now has a
-        // table): 15 lines, 4,581 B.
-        ("RunReportID", "query touches human") => (20, 4_800),
-        // ENG-714 (2026-12-19): the callers line names "the handlers a test runs" (+25 B):
-        // IssueReminder's touches 3,294 -> 3,319 B (orchestrator's yes, ~1 % margin).
-        ("IssueReminder", "query touches human") => (20, 3_350),
-        // Output validation V4 (§5.2): the four header lines (~450 B) where
-        // the removed boilerplate was shorter: IssueReminder's touches 3,030
-        // B, RunReportID's may-commit 2,179 B on 2026-11-06.
-        (_, "query touches human") => (20, 3_300),
-        // r3 E2 (2026-11-08): the witness's `condition:` line names the
-        // route's guards (4 of 14 shown, with the full count) instead of a
-        // class label: RunReportID's may-commit 2,428 B. r4 final c05
-        // (2026-11-09): the earlier exits counted apart and the shown count
-        // in prove's words (`… shown (4 of 9 enclosing conditions and 6
-        // earlier exits)`): 2,547 B. r4 final (m02, c15, 2026-11-09): one
-        // `fixed by literal arguments:` line for the interface calls
-        // (codeunit "CDO Module Manager") every route fixes by an
-        // enum literal (2,515 B alone); both together measured on the merge.
-        // ENG-762 (2026-12-22): three lines on the places only a configured
-        // workflow runs, less a shorter code list: +232 B, 2,908 B.
-        // Room of 2 % (2026-12-26): 2,908 B.
-        ("RunReportID", "prove may-commit human") => (20, 2_970),
-        // Engine limits wave 2 (2026-11-10): the first COMMIT row used to print
-        // a route that ended at another site; it now prints the real route to
-        // its own site, the long way through `RunReportID` (3,346 B).
-        // ENG-762 (2026-12-22): as for RunReportID above: +232 B, 3,542 B.
-        // Room of 2 % (2026-12-26): 3,542 B.
-        ("IssueReminder", "prove may-commit human") => (20, 3_620),
-        (_, "prove may-commit human") => (20, 2_400),
-        ("RunReportID", "prove writes-table human") => (20, 5_000),
-        (_, "prove writes-table human") => (20, 2_500),
-        // Final CDO review, item 1: IssueReminder's blockers fold by
-        // kind (22 lines, 2,061 B on 2026-11-05; before 47,875 B).
-        // RunReportID answers `yes` with 5 evidence rows and their paths
-        // (17 lines, 7,366 B). r4 final (m02, c15, 2026-11-09): the
-        // `fixed by literal arguments:` line, 21 lines.
-        // ENG-762 (2026-12-22): code writes the table on fewer routes, and four
-        // lines name what only a configured workflow writes: 23 lines, 4,492 B.
-        // Room of 2 % (2026-12-26): 23 lines, 4,492 B.
-        ("RunReportID", "prove writes-table data-exch human") => (24, 4_600),
-        // Round-2 fix, table events on temporary records (2026-11-07):
-        // IssueReminder's `yes` ran through `Reminder-Issue`'s
-        // `TempGenJnlLine` insert into a subscriber that exits on
-        // `Rec.IsTemporary()`; without it the answer is `unknown` with its
-        // blockers folded by kind (25 lines, 3,199 B). Round-4 literal
-        // routes (2026-11-08): fewer blockers and one line for the call
-        // sites the literal arguments rule out (26 lines, 3,429 B). r4 final
-        // (m02, c15, 2026-11-09): fewer again and one line for the
-        // interface calls every route fixes by an enum literal (3,573 B).
-        // Engine limits wave 2 (2026-11-10): report saves now run the report's
-        // triggers, so the answer is a real `yes` with two evidence rows sharing
-        // a 33-hop route (4,568 B), not `unknown` with folded blockers.
-        // ENG-159 (2026-11-20): the sound rule (as for explain above): 22 lines, 7,446 B.
-        // ENG-161 should bring it back down.
-        // ENG-1056 (2026-12-23): that `yes` was wrong: its route runs only for a
-        // posted sales document. The answer is `unknown` and lists its blockers by
-        // kind, the check on the lost record among them: 38 lines, 5,201 B.
-        ("IssueReminder", "prove writes-table data-exch human") => (40, 5_400),
-        // Any other routine's answer is short: the two above name what only a
-        // configured workflow writes (ENG-762, 2026-12-22).
-        (_, "prove writes-table data-exch human") => (30, 3_000),
-        // ENG-159 (2026-11-20): the sound rule (as for explain above): 128 lines, 35,129 B.
-        // ENG-161 should bring it back down.
-        ("IssueReminder", "digest human") => (130, 40_700),
-        // ENG-10 (2026-11-12): the same `not raised:` line: 136 lines.
-        // ENG-19 (2026-11-14): `Report.RunRequestPage` with a run-time report id
-        // (codeunit "CDO E-Mail Template Management") is an open run, one more
-        // workspace gap line: 137 lines, 35,898 B.
-        // ENG-762 (2026-12-22): the configured-workflow block and the errors only
-        // a workflow lets out.
-        // Room of 2 % (2026-12-26): 141 lines, 39,024 B.
-        ("RunReportID", "digest human") => (144, 46_300),
-        (_, "digest human") => (30, 2_500),
+/// The size budget of a routine with a short answer (T-W2-15): lines and bytes
+/// of the whole human output. `None` for the two hubs: their sizes are pinned in
+/// the private store ([`check_sizes`]).
+fn budget(label: &str, call: &str) -> Option<Budget> {
+    if matches!(label, "IssueReminder" | "RunReportID") {
+        return None;
+    }
+    let (lines, bytes) = match call {
+        "explain human" | "digest human" => (30, 2_500),
+        "query effects human" => (20, 2_000),
+        "query touches human" => (20, 3_300),
+        "prove may-commit human" => (20, 2_400),
+        "prove writes-table human" => (20, 2_500),
+        // It names what only a configured workflow writes.
+        "prove writes-table data-exch human" => (30, 3_000),
         _ => (150, 40 * 1024),
     };
-    Budget { lines, bytes }
+    Some(Budget { lines, bytes })
 }
 
 use crate::output_invariants_w3::{
@@ -1074,7 +947,7 @@ fn cdo_stamp(ws: &std::path::Path) -> Value {
 /// ⟨TLS-449⟩ The stamp and the goldens live in the private store
 /// ([`crate::cdo_goldens`]), named by the committed manifest; a missing
 /// store skips an ungated run and fails a gated one.
-fn stamp_matches(ws: &std::path::Path) -> bool {
+pub(crate) fn stamp_matches(ws: &std::path::Path) -> bool {
     let regen = crate::regen::regen_mode();
     let Some(mut store) = crate::cdo_goldens::Store::open(ws, regen) else {
         return false;
@@ -1087,17 +960,16 @@ fn stamp_matches(ws: &std::path::Path) -> bool {
         );
         return true;
     }
-    let minted: Value = store
-        .read("STAMP.json")
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(Value::Null);
+    // A stamp that cannot be read is no drift: say what is wrong with it.
+    let minted = store.read("STAMP.json").unwrap_or_else(|e| panic!("{e}"));
+    let minted: Value = serde_json::from_str(&minted).unwrap_or(Value::Null);
     if minted == now {
         return true;
     }
-    let why = format!(
-        "the CDO workspace drifted from the rendering goldens' stamp: minted {minted}, now {now}"
-    );
+    // Which fields differ, not their values.
+    let mut moved: Vec<&String> = now.as_object().unwrap().keys().collect();
+    moved.retain(|k| minted[*k] != now[*k]);
+    let why = format!("the CDO workspace drifted from the rendering goldens' stamp: {moved:?}");
     assert!(
         std::env::var("ENFORCE_CDO_WS").as_deref() != Ok("1"),
         "{why}"
@@ -1109,8 +981,8 @@ fn stamp_matches(ws: &std::path::Path) -> bool {
 /// Item T rows 1, 2 and 6 and T-W2-15 on CDO: each routine's human answers
 /// (explain, query effects, touches, prove may-commit and writes-table,
 /// digest human) print no blank name, `(no anchor)` row, escaped space or
-/// two identical lines, and each stays within its ratchet ([`ratchet`]:
-/// lines AND bytes of the whole output; every line ≤ 2,000 characters),
+/// two identical lines, and each stays within its size ([`budget`],
+/// [`check_sizes`]: lines AND bytes of the whole output; every line ≤ 2,000 characters),
 /// pinned to the CDO input stamps. Formatting checks: no discrimination
 /// proof (the fixture twin is `output_invariants_w3::
 /// human_outputs_are_clean_and_within_budget`).
@@ -1120,26 +992,26 @@ fn cdo_human_outputs_are_clean_and_within_their_ratchets() {
     if !stamp_matches(&a.ws) {
         return;
     }
-    let mut failures = Vec::new();
+    let (mut failures, mut sizes) = (Vec::new(), Vec::new());
     for (label, ..) in ROUTINES {
         for (call, _) in RENDERED {
             let key = format!("{label} {call}");
             let text = &a.answers[&key].stdout;
-            eprintln!(
-                "{key}: {} lines, {} bytes",
-                text.lines().count(),
-                text.len()
-            );
             failures.extend(hygiene_failures(&key, text));
-            failures.extend(size_failures(&key, text, Some(ratchet(label, call))));
+            let budget = budget(label, call);
+            if budget.is_none() {
+                sizes.push((size_name(&format!("{key}: lines")), text.lines().count()));
+                sizes.push((size_name(&format!("{key}: bytes")), text.len()));
+            }
+            failures.extend(size_failures(&key, text, budget));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    check_sizes(&a.ws, &sizes);
 }
 
 /// Output validation V3 (§2.1, §12.1): every CDO workspace routine's
-/// `selector` and display, and every `selector` in the CDO rendering
-/// goldens, resolve to their own stable id (`cli_selector_round_trip`).
+/// `selector` and display resolve to their own stable id (`cli_selector_round_trip`).
 #[test]
 fn cdo_selectors_round_trip() {
     let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
@@ -1152,15 +1024,13 @@ fn cdo_selectors_round_trip() {
 /// RunReportID's default explain card must arrive inline, under
 /// `MCP_DEFAULT_INLINE_BYTES` with at least 1 KiB to spare, and the
 /// structuredContent Claude Code checks (the result also carries the card as
-/// a text block) under its 50,000 characters. RunReportID's is the largest
-/// (42,621 bytes over MCP on 2026-12-22, structuredContent 43,506
-/// characters; IssueReminder 39,407 and 40,232). A card that grows into the
+/// a text block) under its 50,000 characters. A card that grows into the
 /// margin fails here: shorten the card, do not raise the cap without the
 /// owner. The cap's history is on the constant.
 ///
-/// Discrimination (ENG-762): with the cap set back to 40 KiB the 42,621-byte
-/// card goes to a file, so this fails at "RunReportID: the card went to a
-/// file" (break patch kept; it needs a CDO run).
+/// Discrimination (ENG-762): with the cap set back to 40 KiB the largest
+/// card goes to a file, so this fails at "the card went to a file" (it needs a
+/// CDO run).
 #[test]
 fn cdo_explain_cards_stay_inline_with_a_margin() {
     let Some(a) = cdo_answers() else { return };
@@ -1169,13 +1039,10 @@ fn cdo_explain_cards_stay_inline_with_a_margin() {
     let mut failures = Vec::new();
     for label in ["IssueReminder", "RunReportID"] {
         let ans = &a.answers[&format!("{label} explain human")];
+        // No message prints it: it is pinned in the private store.
         let bytes = ans.stdout.len();
-        eprintln!(
-            "{label}: explain card {bytes} bytes, margin {}",
-            cap - bytes
-        );
         if !ans.envelope["stdoutText"].is_string() {
-            failures.push(format!("{label}: the card went to a file ({bytes} bytes)"));
+            failures.push(format!("{label}: the card went to a file"));
         }
         // The structuredContent Claude Code checks; the result also carries
         // the card as a text block.
@@ -1184,13 +1051,14 @@ fn cdo_explain_cards_stay_inline_with_a_margin() {
             .to_string()
             .encode_utf16()
             .count();
-        eprintln!("{label}: structuredContent {chars} characters");
         if chars >= al_sem::mcp::tools::MCP_CLIENT_BUDGET_CHARS {
-            failures.push(format!("{label}: structuredContent of {chars} characters"));
+            failures.push(format!(
+                "{label}: structuredContent over the client's budget"
+            ));
         }
         if bytes + MARGIN > cap {
             failures.push(format!(
-                "{label}: {bytes} bytes leaves less than {MARGIN} of the {cap}-byte cap"
+                "{label}: the card leaves less than {MARGIN} bytes of the {cap}-byte cap"
             ));
         }
     }
@@ -1378,6 +1246,10 @@ fn cdo_rendering_goldens() {
         "STAMP.json".to_string(),
         crate::cdo_goldens::COUNTS.to_string(),
     ]);
+    // The case files are written by hand: kept, never rendered.
+    let known = |n: &str, rendered: &std::collections::BTreeSet<String>| {
+        rendered.contains(n) || n.ends_with(crate::cdo_goldens::CASES)
+    };
     for (label, ..) in ROUTINES {
         let mut files: Vec<(String, String)> = RENDERED
             .iter()
@@ -1410,16 +1282,16 @@ fn cdo_rendering_goldens() {
             match store.read(&name) {
                 Ok(g) if g == text => {}
                 Ok(_) => failures.push(format!(
-                    "{name}: differs (REGEN_TEMP_GOLDENS=1 with CDO_WS writes a new blob and its manifest line; diff the two blobs)"
+                    "{name}: differs (REGEN_TEMP_GOLDENS=1 with CDO_WS writes a new blob and its manifest line; diff the two blobs, their `salt=` lines apart)"
                 )),
                 Err(e) => failures.push(e),
             }
         }
     }
     if regen {
-        store.retain(|n| rendered.contains(n));
+        store.retain(|n| known(n, &rendered));
     } else {
-        failures.extend(store.names().filter(|n| !rendered.contains(*n)).map(|n| {
+        failures.extend(store.names().filter(|n| !known(n, &rendered)).map(|n| {
             format!(
                 "{n}: in the manifest but no longer rendered (REGEN_TEMP_GOLDENS=1 drops its line)"
             )
@@ -1430,14 +1302,17 @@ fn cdo_rendering_goldens() {
 
 /// Final CDO review, item 2 on CDO: every table record under `writes in
 /// workspace code` in each routine's explain card and digest (human) has a
-/// `path:` line or `no path kept: <reason>`. And IssueReminder's `CDO Queue
-/// Entry` Insert (in the document template line table) is a conditional
-/// row with its path (ENG-762); as a code write it was this suite's one
-/// searched witness, whose text
-/// `an_own_row_whose_listed_paths_cannot_run_gets_a_searched_witness` now pins.
+/// `path:` line or `no path kept: <reason>`. And each row of the private case
+/// file `conditional-rows`, `<routine label> <table> <operation>`, is a
+/// conditional row with its path and no code write (ENG-762: it runs only when
+/// a configured workflow does). The text of a searched witness is pinned by
+/// `an_own_row_whose_listed_paths_cannot_run_gets_a_searched_witness`.
 #[test]
 fn cdo_write_lines_have_a_path_or_a_reason() {
     let Some(a) = cdo_answers() else { return };
+    let Some(cases) = crate::cdo_goldens::cases(&a.ws, "conditional-rows") else {
+        return;
+    };
     let mut failures = Vec::new();
     let mut checked = 0;
     for (label, ..) in ROUTINES {
@@ -1453,29 +1328,36 @@ fn cdo_write_lines_have_a_path_or_a_reason() {
         checked >= 40,
         "precondition: write records checked ({checked})"
     );
-    // ENG-762: IssueReminder queues a document only when a configured workflow runs: its own
-    // route passes `DocHandle(false, ..)`, and the other senders hang on sales and service
-    // posting. So the insert is a conditional row with its path, and no code write.
-    let card = &a.answers["IssueReminder explain human"].stdout;
-    if let Some(l) = card
-        .lines()
-        .find(|l| l.trim_start().starts_with("CDO Queue Entry: Insert"))
-    {
-        failures.push(format!("CDO Queue Entry is a code write again: {l}"));
-    }
-    // The card folds the conditional rows of workspace code into one line; `--detail` prints each
-    // with its path.
-    if !card.lines().any(|l| {
-        l.trim_start().starts_with("in workspace code: ") && l.contains("CDO Queue Entry (ws:")
-    }) {
-        failures.push("the card's conditional block does not name CDO Queue Entry".to_string());
-    }
-    let detail = &a.answers["IssueReminder explain detail"].stdout;
-    if !detail.lines().any(|l| {
-        l.trim_start().starts_with("DB_INSERT CDO Queue Entry at ")
-            && l.contains(" path: IssueReminder → ")
-    }) {
-        failures.push("CDO Queue Entry has no conditional row with a path".to_string());
+    for (i, case) in cases.iter().enumerate() {
+        let at = format!("conditional-rows, row {}", i + 1);
+        let [label, table, op] = case.iter().map(|f| f.expose()).collect::<Vec<_>>()[..] else {
+            panic!("{at}: not three fields");
+        };
+        let write = format!("{table}: {op}");
+        let named = format!("{table} (ws:");
+        let row = format!("DB_{} {table} at ", op.to_uppercase());
+        let path = format!(" path: {label} → ");
+        let card = &a.answers[&format!("{label} explain human")].stdout;
+        if card.lines().any(|l| l.trim_start().starts_with(&write)) {
+            failures.push(format!("{at}: a code write again"));
+        }
+        // The card folds the conditional rows of workspace code into one line; `--detail`
+        // prints each with its path.
+        if !card
+            .lines()
+            .any(|l| l.trim_start().starts_with("in workspace code: ") && l.contains(&named))
+        {
+            failures.push(format!(
+                "{at}: the card's conditional block does not name it"
+            ));
+        }
+        let detail = &a.answers[&format!("{label} explain detail")].stdout;
+        if !detail
+            .lines()
+            .any(|l| l.trim_start().starts_with(&row) && l.contains(&path))
+        {
+            failures.push(format!("{at}: no conditional row with a path"));
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -1484,10 +1366,8 @@ fn cdo_write_lines_have_a_path_or_a_reason() {
 /// entry points are the `writes beyond` section's plus the temporary-only
 /// ones, its sites the union of both sets' sites (read off the `--detail`
 /// card), in explain and digest (human); query effects states the same
-/// section counts. Measured 2026-11-05 on `bc3ccb18`: more
-/// than half of IssueReminder's entry points write temporary records only;
-/// before, the scope line counted the writing crossings alone, as many
-/// entry points as sites (their sites summed).
+/// section counts. Before, the scope line counted the writing crossings
+/// alone, as many entry points as sites (their sites summed).
 ///
 /// Discrimination (2026-11-05, cdo profile): restoring the old totals
 /// (`entry_points` = the writing crossings, `crossing_sites` their summed
@@ -1554,11 +1434,11 @@ fn cdo_impact_base_ratchets() {
 }
 
 /// The commit-sites CDO case
-/// (`cli_commit_sites_up_chain::cdo_run_report_id_lists_calc_sales_disc_commits`),
+/// (`cli_commit_sites_up_chain::cdo_far_commit_sites_are_listed`),
 /// here so `cdo-gate` runs it: it said so in its doc but sat outside the filter.
 #[test]
-fn cdo_run_report_id_lists_calc_sales_disc_commits() {
-    crate::cli_commit_sites_up_chain::cdo_run_report_id_lists_calc_sales_disc_commits();
+fn cdo_far_commit_sites_are_listed() {
+    crate::cli_commit_sites_up_chain::cdo_far_commit_sites_are_listed();
 }
 
 /// Round-2 W5's size ratchets (`output_invariants_w3::cdo_round2_size_ratchets`),

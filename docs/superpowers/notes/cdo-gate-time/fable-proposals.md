@@ -20,7 +20,7 @@ kept privately.
 
 The order in which the tests end, the same in runs 003611, 012547 and 052939 (busy):
 
-1. `cdo_run_report_id_lists_calc_sales_disc_commits`
+1. `cdo_far_commit_sites_are_listed`
 2. `cdo_selectors_round_trip`
 3. the 19 tests on the shared server, and the two with a server of their own
 4. `cdo_test_selection_ratchets`
