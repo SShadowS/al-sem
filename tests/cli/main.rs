@@ -370,6 +370,7 @@ mod cli_eng679_touches_up_decided;
 mod cli_eng687_first_hop;
 mod cli_eng691_handed_over_al;
 mod cli_eng701_extension_arm;
+mod cli_eng704_undecided_overload;
 mod cli_eng707_two_readings;
 mod cli_eng714_handler_binding;
 mod cli_eng718_d70_object_ids;

@@ -11,7 +11,7 @@
 //!
 //! The 3 finding variants reuse the engine's existing `fingerprint_of`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::engine::gate::policy::policy_types::{
     NotJudged, PolicyDoc, Predicate, PredicateValue, Rule, RuleRunSummary,
@@ -24,7 +24,7 @@ use crate::engine::gate::policy::predicate_fields::{
 };
 use crate::engine::l4::capability_cone::{
     CapabilityExtra, CapabilityFact, capability_via_for_edge_kind, configured_fact_test,
-    extra_is_possible,
+    direct_coverage_gap, extra_is_possible,
 };
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{FactRef, InheritedFacts, InheritedSlice};
@@ -38,7 +38,10 @@ use crate::engine::l5::finding::{
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::rules_index::{FieldWriters, RulesIndex, Writer};
+use crate::engine::l5::selector_index::{app_name, signature_text};
+use crate::engine::line_base::shown;
 use crate::engine::root_classification::{RootClassification, classification_per_id};
+use crate::program::body::features::PCallSite;
 use crate::program::impact_graph::configured_dispatch::{DISPATCHER, ONLY_CONFIGURED};
 use crate::program::model::calls::{ConfiguredSites, PlatformSites, runs_by_build};
 use crate::program::model::declaring::DeclaringObjects;
@@ -171,12 +174,28 @@ pub struct PolicyModel<'a> {
     /// The pins' read of the writer index: `Some` only for a policy with a
     /// pin ([`PolicyDoc::has_pins`]), whose view filled `substrate::RULES`.
     pub pins: Option<PinIndex<'a>>,
-    /// ENG-1243: a routine -> the overloads it runs in some build only, at any depth.
-    by_build: HashMap<&'a str, HashSet<&'a str>>,
+    /// ENG-1243, ENG-704: a routine -> the overloads it may run, at any depth: the build chooses one, or it
+    /// is not decided which one a call runs.
+    may_run: HashMap<&'a str, HashSet<&'a str>>,
     /// What such an overload does itself, as its caller has it: inherited.
-    done_by_build: HashMap<&'a str, Vec<CapabilityFact>>,
+    done_there: HashMap<&'a str, Vec<CapabilityFact>>,
     /// A routine's steps towards such an overload: where each goes, and its `capability.via`.
-    steps_by_build: HashMap<&'a str, Vec<(&'a str, &'static str)>>,
+    steps_there: HashMap<&'a str, Vec<(&'a str, &'static str)>>,
+    /// The calls that run one of them, by caller.
+    open_calls: HashMap<&'a str, Vec<OpenCall<'a>>>,
+    /// The rows of the overloads.
+    overloads: HashMap<&'a str, &'a ModelRoutine>,
+    /// The call sites that are not decided, by id.
+    open_sites: HashMap<&'a str, &'a PCallSite>,
+    /// The loaded apps' rows, which name them.
+    apps: &'a [serde_json::Value],
+}
+
+/// A call that runs one of several overloads.
+struct OpenCall<'a> {
+    ids: Vec<&'a str>,
+    /// The call site, where it is not decided which one; `None`: the build chooses.
+    site: Option<&'a str>,
 }
 
 /// One writer of one field, as a pin reads it: the field's names, the
@@ -273,19 +292,57 @@ impl<'a> PolicyModel<'a> {
             configured: None,
             fingerprint_index,
             pins: None,
-            by_build: HashMap::new(),
-            done_by_build: HashMap::new(),
-            steps_by_build: HashMap::new(),
+            may_run: HashMap::new(),
+            done_there: HashMap::new(),
+            steps_there: HashMap::new(),
+            open_calls: HashMap::new(),
+            overloads: HashMap::new(),
+            open_sites: HashMap::new(),
+            apps: &[],
         }
     }
 
-    /// The model with the calls whose overload the build chooses. `raw` must hold the facts of
-    /// [`overloads_by_build`] too.
+    /// The model with the calls that run one of several overloads: the build chooses it, or it is not
+    /// decided which. `raw` must hold the facts of [`possible_overloads`] too. `all` is every routine of the
+    /// model, `apps` the loaded apps' rows.
     #[must_use]
-    pub fn with_calls(self, sites: &'a PlatformSites, cone: &'a [TypedEdge]) -> Self {
-        let chosen = sites.chosen();
+    pub fn with_calls(
+        self,
+        sites: &'a PlatformSites,
+        cone: &'a [TypedEdge],
+        all: &'a [ModelRoutine],
+        apps: &'a [serde_json::Value],
+    ) -> Self {
+        let mut chosen = sites.chosen();
+        let by_build = chosen.len();
+        chosen.extend(
+            (sites.undecided().iter()).map(|c| (&*c.from, c.ids.iter().map(|id| &**id).collect())),
+        );
         if chosen.is_empty() {
             return self;
+        }
+        let ids: HashSet<&str> = chosen
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        let overloads = (all.iter())
+            .filter(|r| ids.contains(r.id.as_str()))
+            .map(|r| (r.id.as_str(), r))
+            .collect();
+        let open: HashSet<&str> = sites.undecided().iter().map(|c| &*c.site).collect();
+        let open_from: HashSet<&str> = sites.undecided().iter().map(|c| &*c.from).collect();
+        let open_sites = (all.iter())
+            .filter(|r| open_from.contains(r.id.as_str()))
+            .flat_map(|r| &r.call_sites)
+            .filter(|cs| open.contains(cs.id.as_str()))
+            .map(|cs| (cs.id.as_str(), cs))
+            .collect();
+        let mut open_calls: HashMap<&str, Vec<OpenCall>> = HashMap::new();
+        let open_of = std::iter::repeat_n(None, by_build)
+            .chain(sites.undecided().iter().map(|c| Some(&*c.site)));
+        for ((from, ids), site) in chosen.iter().zip(open_of) {
+            let ids = ids.clone();
+            (open_calls.entry(*from).or_default()).push(OpenCall { ids, site });
         }
         let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
         for e in cone {
@@ -293,8 +350,8 @@ impl<'a> PolicyModel<'a> {
                 callers.entry(to).or_default().push(&e.from);
             }
         }
-        let by_build = runs_by_build(&chosen, |id| callers.get(id).cloned().unwrap_or_default());
-        let done_by_build = (chosen.iter().flat_map(|(_, ids)| ids))
+        let may_run = runs_by_build(&chosen, |id| callers.get(id).cloned().unwrap_or_default());
+        let done_there = (chosen.iter().flat_map(|(_, ids)| ids))
             .filter_map(|&id| {
                 let facts = self.summaries.get(id)?.capability_facts_direct.iter();
                 let inherited = facts.map(|f| CapabilityFact {
@@ -304,22 +361,28 @@ impl<'a> PolicyModel<'a> {
                 Some((id, inherited.collect()))
             })
             .collect();
-        let mut steps_by_build: HashMap<&str, Vec<(&str, &'static str)>> = HashMap::new();
-        for ((from, ids), &event) in chosen.iter().zip(sites.chosen_events()) {
+        let mut steps_there: HashMap<&str, Vec<(&str, &'static str)>> = HashMap::new();
+        // Only the build's come from an event; what is not decided is always a call.
+        let events = (sites.chosen_events().iter().copied()).chain(std::iter::repeat(false));
+        for ((from, ids), event) in chosen.iter().zip(events) {
             let via = if event { "event-dispatch" } else { "call" };
-            let steps = steps_by_build.entry(*from).or_default();
+            let steps = steps_there.entry(*from).or_default();
             steps.extend(ids.iter().map(|&id| (id, via)));
         }
         for e in cone {
-            if let Some(to) = e.to.as_deref().filter(|to| by_build.contains_key(to)) {
+            if let Some(to) = e.to.as_deref().filter(|to| may_run.contains_key(to)) {
                 let via = capability_via_for_edge_kind(&e.kind);
-                steps_by_build.entry(&e.from).or_default().push((to, via));
+                steps_there.entry(&e.from).or_default().push((to, via));
             }
         }
         PolicyModel {
-            by_build,
-            done_by_build,
-            steps_by_build,
+            may_run,
+            done_there,
+            steps_there,
+            open_calls,
+            overloads,
+            open_sites,
+            apps,
             ..self
         }
     }
@@ -341,41 +404,121 @@ impl<'a> PolicyModel<'a> {
         raw
     }
 
-    /// ENG-1243: whether an overload that `routine` runs in some build only does what `rule` forbids:
-    /// then the routine doesn't pass, nor does it break the rule for certain.
-    fn may_match(&self, rule: &Rule, routine: &ModelRoutine) -> bool {
+    /// ENG-1243, ENG-704: why `routine`, which shows nothing that `rule` forbids, doesn't pass either: an
+    /// overload that it may run does it. `None`: none does.
+    fn why_open(&self, rule: &Rule, routine: &ModelRoutine) -> Option<String> {
         if rule.facts.as_deref() == Some("direct") {
-            return false;
+            return None;
         }
-        let runs = |r: &str, id: &str| self.by_build.get(r).is_some_and(|ids| ids.contains(id));
-        let steps = self.steps_by_build.get(routine.id.as_str());
-        (self.by_build.get(routine.id.as_str()).into_iter().flatten()).any(|&id| {
-            // The overload's own rows say how the overload gets there, not how `routine` does.
-            let vias: BTreeSet<&'static str> = (steps.into_iter().flatten())
-                .filter(|&&(to, _)| to == id || runs(to, id))
-                .map(|&(_, via)| via)
-                .collect();
-            let done = self.done_by_build.get(id).into_iter().flatten();
-            let raw = self.raw_of(id);
-            let arms = raw.and_then(|_| self.raw.code_and_arms().arms.get(id));
-            let inherited = raw.into_iter().chain(arms).flat_map(|s| s.iter());
-            (done.map(FactRef::Direct))
-                .chain(inherited.map(FactRef::Inherited))
-                .flat_map(|fact| vias.iter().map(move |&via| (fact, via)))
-                .any(|(fact, via)| {
-                    let ctx = FieldEvalContext {
-                        routine,
-                        fact: Some(fact),
-                        via: Some(via),
-                        write: None,
-                        rule: None,
-                        indexes: &self.field_indexes,
-                    };
-                    evaluate_result(&rule.when, &ctx) != Tristate::False
-                        && (rule.except.as_ref())
-                            .is_none_or(|e| evaluate_result(e, &ctx) != Tristate::True)
-                })
-        })
+        let may_break = |id: &&str| self.overload_may_break(rule, routine, id);
+        let ids = self.may_run.get(routine.id.as_str())?;
+        if !ids.iter().any(may_break) {
+            return None;
+        }
+        // The nearest such call, in the order of the calls; in one procedure first one that can be named.
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut queue = VecDeque::from([routine.id.as_str()]);
+        while let Some(at) = queue.pop_front() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let calls = (self.open_calls.get(at).into_iter().flatten())
+                .filter(|c| c.ids.iter().any(may_break));
+            if let Some(call) = calls.min_by_key(|c| c.site.is_none()) {
+                return Some(call.site.map_or_else(
+                    || BY_BUILD.to_string(),
+                    |site| self.not_decided(routine, site, &call.ids),
+                ));
+            }
+            queue.extend((self.steps_there.get(at).into_iter().flatten()).map(|&(to, _)| to));
+        }
+        unreachable!("every overload of `may_run` is one of a call that the steps lead to")
+    }
+
+    /// Whether the overload `id`, which `routine` may run, may do what `rule` forbids: it does, or alsem
+    /// doesn't see all it does. Of what alsem doesn't see it still knows how `routine` gets there, so a rule
+    /// that this alone rules out stays shut.
+    fn overload_may_break(&self, rule: &Rule, routine: &ModelRoutine, id: &str) -> bool {
+        let runs = |r: &str, id: &str| self.may_run.get(r).is_some_and(|ids| ids.contains(id));
+        let steps = self.steps_there.get(routine.id.as_str());
+        // The overload's own rows say how the overload gets there, not how `routine` does.
+        let vias: BTreeSet<&'static str> = (steps.into_iter().flatten())
+            .filter(|&&(to, _)| to == id || runs(to, id))
+            .map(|&(_, via)| via)
+            .collect();
+        let done = self.done_there.get(id).into_iter().flatten();
+        let raw = self.raw_of(id);
+        let arms = raw.and_then(|_| self.raw.code_and_arms().arms.get(id));
+        let inherited = raw.into_iter().chain(arms).flat_map(|s| s.iter());
+        let seen = (done.map(FactRef::Direct)).chain(inherited.map(FactRef::Inherited));
+        (self.unread(id).then_some(None).into_iter())
+            .chain(seen.map(Some))
+            .flat_map(|fact| vias.iter().map(move |&via| (fact, via)))
+            .any(|(fact, via)| {
+                let ctx = FieldEvalContext {
+                    routine,
+                    fact,
+                    via: Some(via),
+                    write: None,
+                    rule: None,
+                    indexes: &self.field_indexes,
+                };
+                evaluate_result(&rule.when, &ctx) != Tristate::False
+                    && (rule.except.as_ref())
+                        .is_none_or(|e| evaluate_result(e, &ctx) != Tristate::True)
+            })
+    }
+
+    /// Whether alsem has not read the whole body of the overload `id`.
+    fn unread(&self, id: &str) -> bool {
+        (self.overloads.get(id)).is_some_and(|r| direct_coverage_gap(r).is_some())
+    }
+
+    /// The reason that names the call `site` and its `ids`, with the app of one outside `routine`'s.
+    fn not_decided(&self, routine: &ModelRoutine, site: &str, ids: &[&str]) -> String {
+        let call = self.open_sites.get(site).map_or_else(String::new, |cs| {
+            let at = &cs.source_anchor;
+            let unit = at.source_unit_id.to_string();
+            // `ws:<path>`, or `dep:<guid>:<path>` for a call in another app.
+            let (file, app) = match unit.strip_prefix("dep:").and_then(|u| u.split_once(':')) {
+                Some((guid, file)) => (file, format!(" of the app {}", app_name(self.apps, guid))),
+                None => (unit.strip_prefix("ws:").unwrap_or(&unit), String::new()),
+            };
+            format!(
+                " {} at {file}:{}{app}",
+                cs.callee_text,
+                shown(at.start_line)
+            )
+        });
+        let mut names: Vec<String> = (ids.iter().filter_map(|id| self.overloads.get(id)))
+            .map(|r| {
+                let mut name = format!("{}{}", self.name_of(r), signature_text(&r.parameters));
+                if r.app_guid != routine.app_guid {
+                    name += &format!(" of the app {}", app_name(self.apps, &r.app_guid));
+                }
+                if self.unread(&r.id) {
+                    name += ", whose code alsem can't read";
+                }
+                name
+            })
+            .collect();
+        names.sort_unstable();
+        if names.len() == 1 {
+            // The model has no row for the other one.
+            names.push("another one, such as a method of the platform".to_string());
+        }
+        format!(
+            "alsem can't decide which procedure the call{call} runs, and it may break the rule: {}",
+            names.join("; or ")
+        )
+    }
+
+    /// `Codeunit "Name"::Routine`.
+    fn name_of(&self, routine: &ModelRoutine) -> String {
+        let owner = (self.field_indexes.declaring.of(routine)).map_or_else(String::new, |o| {
+            crate::engine::l4::effect_query_cli::object_display(&o.object_type, &o.name)
+        });
+        crate::engine::l4::effect_query_cli::owner_qualified(&owner, &routine.name)
     }
 
     /// The model with the program's configured-dispatch sites (`model.calls.configured`).
@@ -436,11 +579,15 @@ fn rule_applies(rule: &Rule, routine: &ModelRoutine, indexes: &FieldIndexes<'_>)
             .is_none_or(|e| evaluate_applicability(e, &ctx) != Tristate::True)
 }
 
-/// The stable ids of the overloads of which the build chooses one, in any app: their callers' rules
-/// read their facts ([`PolicyModel::with_calls`]).
-pub(crate) fn overloads_by_build(model: &Model) -> BTreeSet<String> {
+/// The stable ids of the overloads of which the build chooses one, or a call that is not decided runs one,
+/// in any app: their callers' rules read their facts ([`PolicyModel::with_calls`]).
+pub(crate) fn possible_overloads(model: &Model) -> BTreeSet<String> {
+    let sites = &model.calls.platform_sites;
+    let undecided: HashSet<&str> = (sites.undecided().iter())
+        .flat_map(|c| c.ids.iter().map(|id| &**id))
+        .collect();
     (model.workspace.routines.iter())
-        .filter(|r| model.calls.platform_sites.may_run_by_build(&r.id))
+        .filter(|r| sites.may_run_by_build(&r.id) || undecided.contains(r.id.as_str()))
         .map(|r| r.stable_routine_id.clone())
         .collect()
 }
@@ -634,15 +781,14 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
                     }
                 }
                 rule_findings.push(finding);
-            } else if saw_unknown || model.may_match(rule, routine) {
+            } else if let Some(why) = (saw_unknown.then(|| UNKNOWN_FACT.to_string()))
+                .or_else(|| model.why_open(rule, routine))
+            {
                 summary.routines_skipped_unknown += 1;
-                let why = if saw_unknown { UNKNOWN_FACT } else { BY_BUILD };
                 if unknown_policy == "fail-closed" {
-                    rule_findings.push(emit_unknown_finding(rule, routine, model, why));
+                    rule_findings.push(emit_unknown_finding(rule, routine, model, &why));
                 } else {
-                    summary
-                        .not_judged
-                        .push(not_judged(routine, model, why.into()));
+                    summary.not_judged.push(not_judged(routine, model, why));
                 }
             } else {
                 summary.routines_passed += 1;
@@ -856,14 +1002,8 @@ fn why_not_sure(called: Option<UnseenCaller>, alone: bool) -> &'static str {
 }
 
 fn not_judged(routine: &ModelRoutine, model: &PolicyModel, reason: String) -> NotJudged {
-    let owner = (model.field_indexes.declaring.of(routine)).map_or_else(String::new, |o| {
-        crate::engine::l4::effect_query_cli::object_display(&o.object_type, &o.name)
-    });
     NotJudged {
-        at: Some((
-            crate::engine::l4::effect_query_cli::owner_qualified(&owner, &routine.name),
-            build_primary_location(routine),
-        )),
+        at: Some((model.name_of(routine), build_primary_location(routine))),
         reason,
         also_violated: false,
     }
