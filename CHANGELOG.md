@@ -1817,6 +1817,13 @@ All of these are in 3.1.0 too.
   the same.
 - Builds after 3.1.0 also let a field or procedure that such an extension adds to one table hide a page's or codeunit's
   own procedure of that name when it works on the other table (`if Flag then;`): a firm `no` where 3.1.0 said `yes`.
+- Builds after 3.1.0 also read the digits in `extends Mill."50109"` as an object's number. They are its name there, so
+  the extension could not see the `protected` procedures of its base, and `prove` could say a firm `no` for what a call
+  to one runs, where 3.1.0 said `yes` (ENG-1343). Where one `#if` arm writes `extends 50109` and the other
+  `extends Mill."50109"`, the base is undecided: `prove` says `unknown` for what rests on it, and the other commands
+  say that something is undecided. Where two loaded tables are named `"50109"`, those builds also left out the table
+  with that number as the base of `extends 50109`, and `explain` could say that the table has no such field for a field
+  of the extension; 3.1.0 found it. Now the table counts as a possible base.
 - Now, when two loaded objects have the name, `alsem` doesn't say which one the extension extends, also where the
   namespaces would tell. Nothing is ruled out through the extension's code, and nothing that it adds (a field, a
   FlowField, a trigger, a procedure, a data item, a page part, a lookup page) is certain on either object: such an

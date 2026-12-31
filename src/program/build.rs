@@ -590,7 +590,8 @@ pub fn assemble_program_graph(
     graph
 }
 
-/// A loaded table, page or report that has the name of some extension's base ([`mark_shared_bases`]).
+/// A loaded table, page or report that has the name of some extension's base, or its number
+/// ([`mark_shared_bases`]).
 struct Named {
     id: ObjectNodeId,
     name: SharedStr,
@@ -641,6 +642,15 @@ fn mark_shared_bases(
         .flat_map(bases_of)
         .map(|base| (base, Vec::new()))
         .collect();
+    // ENG-1343: a base written in digits may be the object of that number.
+    let number_of = |o: &ObjectNode| match bases_of(o).as_slice() {
+        [(kind, base)] => Some((*kind, base.parse::<i64>().ok()?)),
+        _ => None,
+    };
+    let mut numbered: HashMap<(ObjectKind, i64), Vec<Named>> = (dep.iter().chain(&*own))
+        .filter_map(number_of)
+        .map(|base| (base, Vec::new()))
+        .collect();
     for o in dep.iter().chain(&*own) {
         if !matches!(
             o.id.kind,
@@ -648,29 +658,33 @@ fn mark_shared_bases(
         ) {
             continue;
         }
+        let facts = o.namespaces.as_deref();
+        let varies = facts.is_some_and(|n| n.seen_in_some_builds);
+        let row = || Named {
+            id: o.id.clone(),
+            name: o.name.clone(),
+            // A file with errors may have lost its `namespace` line.
+            namespace: facts
+                .map_or(Some("".into()), |n| n.own.clone())
+                .filter(|_| !o.parse_incomplete),
+            with_the_file: facts
+                .and_then(|n| n.with_the_file.clone())
+                .filter(|_| !o.parse_incomplete),
+            gone: o.obsolete_gone && !varies,
+            internal: (o.internal || o.symbol_internal) && !varies,
+            // A symbol file's `ObsoleteState` is not read.
+            known: !varies && o.tier != TrustTier::SymbolOnly,
+            always: o.presence.is_empty(),
+            renamed: facts.is_some_and(|n| !n.other_names.is_empty()),
+        };
         for name in o.names() {
-            let Some(list) = named.get_mut(&(o.id.kind, name.fold_identifier())) else {
-                continue;
-            };
-            let facts = o.namespaces.as_deref();
-            let varies = facts.is_some_and(|n| n.seen_in_some_builds);
-            list.push(Named {
-                id: o.id.clone(),
-                name: o.name.clone(),
-                // A file with errors may have lost its `namespace` line.
-                namespace: facts
-                    .map_or(Some("".into()), |n| n.own.clone())
-                    .filter(|_| !o.parse_incomplete),
-                with_the_file: facts
-                    .and_then(|n| n.with_the_file.clone())
-                    .filter(|_| !o.parse_incomplete),
-                gone: o.obsolete_gone && !varies,
-                internal: (o.internal || o.symbol_internal) && !varies,
-                // A symbol file's `ObsoleteState` is not read.
-                known: !varies && o.tier != TrustTier::SymbolOnly,
-                always: o.presence.is_empty(),
-                renamed: facts.is_some_and(|n| !n.other_names.is_empty()),
-            });
+            if let Some(list) = named.get_mut(&(o.id.kind, name.fold_identifier())) {
+                list.push(row());
+            }
+        }
+        let by_number = o.declared_id.map(|n| (o.id.kind, n));
+        if let Some(list) = by_number.and_then(|n| numbered.get_mut(&n)) {
+            list.push(row());
         }
     }
     let one_object = |app: AppRef, all: &[Named]| match all {
@@ -687,13 +701,17 @@ fn mark_shared_bases(
     let rivals = |o: &ObjectNode| -> Vec<&Named> {
         let bases = bases_of(o);
         let lists = || bases.iter().filter_map(|b| named.get(b));
-        // `#if` copies that name one base in two namespaces: two objects have the name in any case.
-        let two_namespaces = o.extends_target.is_none() && bases.len() == 1;
-        if !two_namespaces && lists().all(|all| one_object(o.id.app, all)) {
+        // `#if` copies that write one base in two ways, which mean two objects in any case: a name in
+        // two namespaces, or digits that are a number in one copy and a name in the other.
+        let two_objects = o.extends_target.is_none() && bases.len() == 1;
+        if !two_objects && lists().all(|all| one_object(o.id.app, all)) {
             return Vec::new();
         }
+        let by_number = number_of(o).and_then(|n| numbered.get(&n));
         let mut seen = HashSet::new();
-        (lists().flatten()).filter(|n| seen.insert(&n.id)).collect()
+        (lists().chain(by_number).flatten())
+            .filter(|n| seen.insert(&n.id))
+            .collect()
     };
     let mark = |o: &mut ObjectNode| {
         let rivals = rivals(o);
@@ -1238,7 +1256,7 @@ pub(crate) fn inject_platform_event_publishers(graph: &mut ProgramGraph) {
 /// over the whole run at once ([`survivor_context`]): pairwise merging cannot tell three
 /// copies that cover every build from three that do not.
 fn dedup_objects(objects: &mut Vec<ObjectNode>) {
-    use crate::program::node_extract::object_ref_pair_conflicts;
+    use crate::program::node_extract::{is_a_number, object_ref_pair_conflicts};
     use al_syntax::IdentifierFoldExt;
     let mut start = 0;
     while start < objects.len() {
@@ -1285,15 +1303,22 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
         }
         let extends_lc = |o: &ObjectNode| o.extends_target.as_ref().map(|t| t.fold_identifier());
         // ENG-1186: the bases themselves are kept, each as one that only some builds have. A name in
-        // two namespaces is two objects. With a namespace in one copy only, it is read as one object.
+        // two namespaces is two objects. With a namespace in one copy only, it is read as one object,
+        // but for digits: they are a number there, and a name in the other (ENG-1343).
         let written = |o: &ObjectNode| o.namespaces.as_ref()?.extends.clone();
-        let namespaces = written(kept).zip(written(dup));
+        let two_bases = match (written(kept), written(dup)) {
+            (Some(a), Some(b)) => !a.eq_fold_identifier(&b),
+            (None, None) => false,
+            _ => kept.extends_target.as_deref().is_some_and(is_a_number),
+        };
         if !kept.extends_some_builds.is_empty()
+            || !dup.extends_some_builds.is_empty()
             || extends_lc(kept) != extends_lc(dup)
-            || namespaces.is_some_and(|(a, b)| !a.eq_fold_identifier(&b))
+            || two_bases
         {
             let bases = kept.extends_target.take().into_iter();
-            for base in bases.chain(dup.extends_target.take()) {
+            let others = std::mem::take(&mut dup.extends_some_builds);
+            for base in bases.chain(dup.extends_target.take()).chain(others) {
                 let known = &mut kept.extends_some_builds;
                 if !known.iter().any(|b| b.eq_fold_identifier(&base)) {
                     known.push(base);
@@ -4212,34 +4237,111 @@ codeunit 50110 "Repro Obj Sub"
 
     /// ENG-1201: a base of digits is the object of that number, never one of that name (alc 18.0.41
     /// refuses `extends "50100"` with AL0806). Break: look the name up first in `object_extends`.
+    /// ENG-1343: after a namespace it is the object of that name (alc takes that). Break: drop
+    /// `!named` there.
     #[test]
     fn a_base_written_as_a_number_is_the_object_of_that_number() {
         use crate::program::dep_summary::tests::{app_id, unit};
         use crate::program::resolve::index::{Extends, ResolveIndex};
-        let src = "table 60000 \"50100\" { }\ntable 50100 Other { }\ntable 50102 Third { }\n\
-                   tableextension 50101 E extends 50100 { }\n";
-        let snap = AppSetSnapshot {
-            apps: vec![unit(&app_id("Ws"), TrustTier::Workspace, &[("a.al", src)])],
-            workspace_app: app_id("Ws"),
-            world: World::Closed,
-        };
-        let graph =
-            build_program_graph_from_parsed(&snap, &AbiCache::new(), &parse_snapshot(&snap));
-        let index = ResolveIndex::build(&graph);
-        let find = |kind| graph.objects.iter().filter(move |o| o.id.kind == kind);
-        let e = find(ObjectKind::TableExtension).next().expect("E");
-        for t in find(ObjectKind::Table) {
-            let right = if t.name == "Other" {
-                Extends::Yes
-            } else {
-                Extends::No
-            };
-            assert_eq!(
-                index.object_extends(&graph, &e.id, &t.id),
-                right,
-                "{}",
-                t.name
+        for (base, right) in [("50100", "Other"), ("Mill.\"50100\"", "50100")] {
+            let src = format!(
+                "namespace Mill;\ntable 60000 \"50100\" {{ }}\ntable 50100 Other {{ }}\n\
+                 table 50102 Third {{ }}\ntableextension 50101 E extends {base} {{ }}\n"
             );
+            let snap = AppSetSnapshot {
+                apps: vec![unit(&app_id("Ws"), TrustTier::Workspace, &[("a.al", &src)])],
+                workspace_app: app_id("Ws"),
+                world: World::Closed,
+            };
+            let graph =
+                build_program_graph_from_parsed(&snap, &AbiCache::new(), &parse_snapshot(&snap));
+            let index = ResolveIndex::build(&graph);
+            let find = |kind| graph.objects.iter().filter(move |o| o.id.kind == kind);
+            let e = find(ObjectKind::TableExtension).next().expect("E");
+            for t in find(ObjectKind::Table) {
+                let extends = index.object_extends(&graph, &e.id, &t.id);
+                let expected = if t.name == right {
+                    Extends::Yes
+                } else {
+                    Extends::No
+                };
+                assert_eq!(extends, expected, "extends {base}: {}", t.name);
+            }
+        }
+    }
+
+    /// ENG-1343: digits are a number in one `#if` arm and, after a namespace, a name in the other: the
+    /// extension may extend either table. Breaks: `two_bases` false in `extract_nodes` (one header, two
+    /// lines of it), `_ => false` in `dedup_objects` (two whole copies), `dup.extends_some_builds` left
+    /// out of its condition (a copy without a base before the header), and `by_number` none in
+    /// `mark_shared_bases` (the table of that number is no possible base). Arms that mean one table stay
+    /// certain. Break: `is_a_number` always true.
+    #[test]
+    fn digits_that_are_a_number_in_one_arm_and_a_name_in_the_other_decide_nothing() {
+        use crate::program::dep_summary::tests::{app_id, unit};
+        use crate::program::resolve::index::{Extends, ResolveIndex};
+        let head = |base: &str| format!("tableextension 50101 E extends {base}");
+        let in_an_arm = "#if A\nnamespace Mill;\n#endif\n";
+        for (namespace, a, b, one) in [
+            ("", "50100", "Mill.\"50100\"", None),
+            ("", "Mill.\"50100\"", "50100", None),
+            ("", "Third", "Mill.Third", Some("Third")),
+            ("", "Mill.\"Third\"", "third", Some("Third")),
+            ("", "Mill.\"50100\"", "mill.\"50100\"", Some("50100")),
+            ("", "50100", "50100", Some("Other")),
+            (in_an_arm, "50100", "50100", Some("Other")),
+        ] {
+            let (a, b) = (head(a), head(b));
+            let one_header = format!("{namespace}#if A\n{a}\n#else\n{b}\n#endif\n{{ }}\n");
+            let two_copies = format!("{namespace}#if A\n{a} {{ }}\n#else\n{b} {{ }}\n#endif\n");
+            let mut programs = vec![("", &one_header), ("", &two_copies)];
+            if one.is_none() {
+                programs.push(("tableextension 50101 E extends { }\n", &one_header));
+            }
+            let mut cases: Vec<_> = programs.iter().map(|&(b, arms)| (b, arms, false)).collect();
+            cases.push(("", &one_header, true));
+            for (broken, arms, in_a_dependency) in cases {
+                let tables = "namespace Mill;\ntable 60000 \"50100\" { }\ntable 50100 Other { }\n\
+                              table 50102 Third { }\n";
+                let files = [("a.al", tables), ("b.al", broken), ("c.al", arms.as_str())];
+                let near = AppId {
+                    guid: "guid-Near".into(),
+                    ..app_id("Near")
+                };
+                let apps = if in_a_dependency {
+                    vec![
+                        unit(&app_id("Ws"), TrustTier::Workspace, &[]),
+                        unit(&near, TrustTier::EmbeddedSource, &files),
+                    ]
+                } else {
+                    vec![unit(&app_id("Ws"), TrustTier::Workspace, &files)]
+                };
+                let snap = AppSetSnapshot {
+                    apps,
+                    workspace_app: app_id("Ws"),
+                    world: World::Closed,
+                };
+                let graph = build_program_graph_from_parsed(
+                    &snap,
+                    &AbiCache::new(),
+                    &parse_snapshot(&snap),
+                );
+                let index = ResolveIndex::build(&graph);
+                let find = |kind| graph.objects.iter().filter(move |o| o.id.kind == kind);
+                let e = find(ObjectKind::TableExtension).next().expect("E");
+                for t in find(ObjectKind::Table) {
+                    let expected = match one {
+                        Some(one) if t.name == one => Extends::Yes,
+                        None if t.name != "Third" => Extends::NotKnown,
+                        _ => Extends::No,
+                    };
+                    let extends = index.object_extends(&graph, &e.id, &t.id);
+                    assert_eq!(extends, expected, "{broken}{arms}{}", t.name);
+                    let rivals = e.namespaces.as_ref().map(|n| n.rivals.contains(&t.id));
+                    let possible = expected == Extends::NotKnown;
+                    assert_eq!(rivals.unwrap_or(false), possible, "{arms}{}", t.name);
+                }
+            }
         }
     }
 
