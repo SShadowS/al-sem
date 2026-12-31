@@ -1390,6 +1390,7 @@ mod tests {
             entry_temp_guard_receiver: None,
             table_event_exits: Default::default(),
             varying_line: None,
+            declarations_vary: false,
             object_copy: 0,
             names_vary: None,
             recordref_bindings: Vec::new(),

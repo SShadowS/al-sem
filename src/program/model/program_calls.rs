@@ -758,6 +758,26 @@ fn shared_bases(
         .collect()
 }
 
+/// [`super::calls::PlatformSites::enum_is_shared`] (ENG-1303).
+fn shared_enums(graph: &ProgramGraph) -> crate::fxhash::FxHashSet<Box<str>> {
+    use crate::program::resolve::arg_dispatch::BUILTIN_OPTION_TYPES;
+    let mut first: HashMap<String, &ObjectNodeId> = HashMap::new();
+    let mut shared = crate::fxhash::FxHashSet::default();
+    for o in graph
+        .objects
+        .iter()
+        .filter(|o| o.id.kind == ObjectKind::Enum)
+    {
+        let name = o.name.fold_identifier();
+        let rival = first.get(&name).is_some_and(|id| **id != o.id);
+        if rival || BUILTIN_OPTION_TYPES.contains(&name.as_str()) {
+            shared.insert(Box::from(name.as_str()));
+        }
+        first.entry(name).or_insert(&o.id);
+    }
+    shared
+}
+
 /// ENG-1201: `extension`, whose base's name doesn't say one object, with the objects it may extend and
 /// the app of each.
 pub(crate) fn shared_base_words(
@@ -833,6 +853,7 @@ fn attach_program_calls_with(
         }
     }
     calls.shared_bases = std::sync::Arc::new(shared_bases(program.body().ctx.graph()));
+    let shared_enums = shared_enums(program.body().ctx.graph());
     // ENG-1091: while the rows still know their nodes, as below.
     let callers_left_out: HashSet<String> = demand.map_or_else(HashSet::new, |d| {
         let rows = rows.workspace.routines.iter().zip(&rows.row_nodes.node_of);
@@ -1066,6 +1087,10 @@ fn attach_program_calls_with(
         let _s = pt::span("attach", "attach.copied_params");
         open_handovers_to_copies(&mut resolved);
     }
+    // ENG-1303: after the sites are made anew just above.
+    std::sync::Arc::get_mut(&mut std::sync::Arc::make_mut(&mut resolved.calls).platform_sites)
+        .expect("nobody else holds the sites yet")
+        .set_shared_enums(shared_enums);
     // A `local` event raised only with temporary records makes its subscribers'
     // same-named `var` parameters temporary (engine-switch S8).
     {

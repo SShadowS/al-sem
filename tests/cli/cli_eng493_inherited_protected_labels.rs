@@ -17,8 +17,8 @@
 //!   (`TArgShadow` reaches `P493 Arg Lo`, not `P493 Arg Hi`).
 //!
 //! Round 2 (2026-12-09), same command:
-//! - `project_ir` keeping the base var a named return shadows (`if false && …` on the filter):
-//!   the named-return test fails (`RetF` drops `P493 Arg Lo`: the label took the base's `Open`);
+//! - `label_names` without the named return value (ENG-1303): the named-return test fails (`RetF`
+//!   keeps `P493 Arg Hi`: the label names nothing);
 //! - `RoutineVariables::find` reading own, then inherited, then globals: the own-global test
 //!   fails (`GlobArg` drops `P493 Arg Lo` and reaches `P493 Arg Hi`).
 //!
@@ -119,8 +119,7 @@ table 52956 "P493 Base2"
         Status: Option A,B,Open;
 }
 // Fable r1 P3-1: a named return value of the base var's name shadows it. AL binds
-// `Status::Open` to the return value (0); the model has no named returns yet (ENG-529), so
-// the label stays unresolved, as on master, and never takes the base var's Open (2).
+// `Status::Open` to the return value (0), never to the base var's Open (2).
 tableextension 52962 "P493 Ext Ret" extends "P493 Base2"
 {
     procedure RetF() Status: Option Open,Closed
@@ -675,14 +674,13 @@ tableextension 70953 "P566 Ext" extends "P566 Base"
 }
 "#;
 
-/// A named return value of the base var's name shadows it: the label is never the base var's
-/// `Open` (2). The model has no named returns yet (ENG-529), so both arms stay live, as on
-/// master.
+/// A named return value of the base var's name shadows it: the label is the return value's own
+/// `Open` (0), never the base var's (2).
 #[test]
 fn a_named_return_of_the_same_name_hides_the_inherited_var() {
     expect(&[
         ("RetF", "P493 Arg Lo", "yes"),
-        ("RetF", "P493 Arg Hi", "yes"),
+        ("RetF", "P493 Arg Hi", "no"),
         ("Other", "P493 Arg Lo", "no"),
         ("Other", "P493 Arg Hi", "yes"),
     ]);

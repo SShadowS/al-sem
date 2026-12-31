@@ -144,6 +144,11 @@
 //! `REMINT_POLICY_FACTS_ORACLE=1`: only the `sha256` of 56 cases moved, no count. With `possible`
 //! left out of the hashed text where it is false, 52 of them hash as before; the other four are
 //! `ws-order-branch-error` and `ws-order-branch-exit` (cross and single), whose `Get` is under an `if`.
+//!
+//! Re-recorded (2026-12-30, ENG-1303: an HTTP fact holds the condition a caller's value decides) with
+//! `REMINT_POLICY_FACTS_ORACLE=1`: only the `sha256` of the same 56 cases moved, no count. With
+//! `chosen: None` left out of the hashed text all 460 hash as before: no case here chooses a method by
+//! a parameter. `cli_eng1303_chosen_method.rs` tests that rule.
 
 use super::*;
 use crate::engine::batch::job::{

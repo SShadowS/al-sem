@@ -337,10 +337,63 @@ fn sending(arm: &str, also: &str, code: &str) -> (tempfile::TempDir, String) {
         (LOOK, &procs.map(ToString::to_string).concat()),
         (
             "        Deep.Send();\n",
-            "        Deep.Send();\n        Deep.Also(2);\n",
+            // A value that alsem doesn't know: a fixed one would decide (ENG-1303).
+            "        Deep.Send();\n        Deep.Also(Random(2));\n",
         ),
-        (TWO_CALLS, &format!("{TWO_CALLS}        Deep.Store(2);\n")),
+        (
+            TWO_CALLS,
+            &format!("{TWO_CALLS}        Deep.Store(Random(2));\n"),
+        ),
     ])
+}
+
+/// ENG-1303: the value that a workflow's arm passes decides which method it sends with.
+/// Discrimination: with no method chosen, each value gives what `Random(2)` gives.
+#[test]
+fn policy_reads_the_value_that_a_workflows_arm_passes() {
+    const BY_KIND: &str = "case Kind of\n            1: Client.Get('https://example.com', Response);\n            2: Client.Post('https://example.com', Content, Response);\n        end;";
+    const PASSED: &str = "Deep.Also(Random(2));";
+    for (value, sends, may) in [
+        ("1", &["Get"][..], &[][..]),
+        ("2", &["Post"], &[]),
+        ("3", &[], &[]),
+        ("Random(2)", &[], &["Get", "Post"]),
+    ] {
+        let (t, ws) = sending("", BY_KIND, "");
+        let al = Path::new(&ws).join("src/Workflow.al");
+        let text = std::fs::read_to_string(&al).unwrap();
+        assert_eq!(text.matches(PASSED).count(), 1);
+        std::fs::write(&al, text.replace(PASSED, &format!("Deep.Also({value});"))).unwrap();
+        let policy = t.path().join("policy.yaml");
+        let rule = "version: 1\nrules:\n  - { id: no-send, title: t, severity: high, facts: any, when: { routine.name: \"BothRoot\", capability.resourceKind: http, capability.resource.http.method: [Get, Post] } }\n";
+        std::fs::write(&policy, rule).unwrap();
+        let policy = path(&policy);
+        let doc = alsem(&[
+            "policy",
+            "check",
+            &ws,
+            "--policy",
+            &policy,
+            "--format",
+            "json",
+            "--deterministic",
+        ]);
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        let found = doc["findings"].as_array().unwrap();
+        let names = |key: &str| -> Vec<&str> {
+            let list = found.iter().flat_map(|f| {
+                let field = f["configuredWorkflow"][key].as_array();
+                field.into_iter().flatten()
+            });
+            list.map(|m| m.as_str().unwrap()).collect()
+        };
+        assert_eq!(
+            (names("sends"), names("maySend")),
+            (sends.to_vec(), may.to_vec()),
+            "{value}: {doc:#}"
+        );
+        assert_eq!(found.len(), usize::from(value != "3"), "{value}: {doc:#}");
+    }
 }
 
 /// ENG-809: a workflow's arm and code both send, and one rule forbids their methods. The report is one,

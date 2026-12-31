@@ -5532,22 +5532,24 @@ pub(crate) fn globals_behind<'a>(
     globals: &'a [al_syntax::ir::VarDecl],
     name: &str,
 ) -> &'a [al_syntax::ir::VarDecl] {
-    match local_in_some_builds(ir, routine, name) {
-        true => globals,
-        false => &[],
+    match in_every_build(ir, routine, &routine.locals, name) {
+        true => &[],
+        false => globals,
     }
 }
 
-/// Whether some build has no local `name` of `routine` though another has one.
-fn local_in_some_builds(ir: &al_syntax::ir::Ir, routine: &RoutineDecl, name: &str) -> bool {
-    let own = || {
-        let locals = routine.locals.iter();
-        locals.filter(|v| v.name.eq_fold_identifier(name))
-    };
-    let starts: Vec<usize> = own().map(|v| v.origin.byte().start).collect();
-    own().any(|v| {
+/// Whether every build that has `routine` has each of `decls`' variables called `name`.
+fn in_every_build(
+    ir: &al_syntax::ir::Ir,
+    routine: &RoutineDecl,
+    decls: &[al_syntax::ir::VarDecl],
+    name: &str,
+) -> bool {
+    let named = || decls.iter().filter(|v| v.name.eq_fold_identifier(name));
+    let starts: Vec<usize> = named().map(|v| v.origin.byte().start).collect();
+    named().all(|v| {
         ir.var_wrappers_from(&v.origin, &routine.origin)
-            .any(|w| !w.covered_by(&starts))
+            .all(|w| w.covered_by(&starts))
     })
 }
 
@@ -5562,7 +5564,7 @@ pub(crate) fn own_record_varies(
     let varies = |name: &str| {
         let params = routine.params.iter().map(|p| p.name.as_str());
         !one_header && (params.chain(routine.return_name())).any(|n| n.eq_fold_identifier(name))
-            || local_in_some_builds(ir, routine, name)
+            || !in_every_build(ir, routine, &routine.locals, name)
     };
     let at = routine.origin.byte().start;
     let has_record = matches!(
@@ -5573,6 +5575,65 @@ pub(crate) fn own_record_varies(
             | ObjectKind::PageExtension
     ) || o.request_pages.iter().any(|p| p.byte().contains(&at));
     has_record && (varies("rec") || varies("xrec"))
+}
+
+/// ENG-1303: the names (folded) that the list of `routine`'s variables doesn't settle in a label
+/// (`Gear::Lift`): its named return value, with its type, which hides a global of that name; and,
+/// without a type, a variable that some build lacks, where the name means something else, or declares
+/// with another type, where the member may be another value. What a routine declares and doesn't list
+/// isn't among them (`ModelRoutine::declarations_vary`).
+///
+/// And whether a name that is no variable may be a field of the object's record, or a query's column,
+/// not an enum. Only a kind of object that alc has shown to have neither is let through.
+pub(crate) fn label_names(
+    ir: &al_syntax::ir::Ir,
+    object: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+) -> (Vec<(String, Option<String>)>, bool) {
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    // An `#if` in the signature may give it another type, or no name, in another build.
+    if let Some((name, ty)) = named_return_var(routine)
+        && routine.body.is_none_or(|b| ir.signature_complete(b))
+    {
+        let ty = super::scope::canonicalize_type_text(ty);
+        out.push((name.fold_identifier(), Some(ty)));
+    }
+    for v in routine.locals.iter().chain(&object.globals) {
+        if (ir.var_wrappers_from(&v.origin, &routine.origin))
+            .next()
+            .is_none()
+        {
+            continue;
+        }
+        let name = v.name.fold_identifier();
+        let known = out.iter().any(|(n, _)| *n == name)
+            || (routine.params.iter()).any(|p| p.name.eq_fold_identifier(&name));
+        let settles = |decls: &[al_syntax::ir::VarDecl]| {
+            decls.iter().any(|d| d.name.eq_fold_identifier(&name))
+                && in_every_build(ir, routine, decls, &name)
+        };
+        let local = settles(&routine.locals);
+        let behind: &[_] = if local { &[] } else { &object.globals };
+        let one_type = {
+            let mut types = types_named(&routine.locals, &name)
+                .chain(types_named(behind, &name))
+                .map(super::scope::canonicalize_type_text);
+            let first = types.next();
+            first.is_none_or(|first| types.all(|other| other.eq_fold_identifier(&first)))
+        };
+        if !known && !(one_type && (local || settles(&object.globals))) {
+            out.push((name, None));
+        }
+    }
+    let may_be_a_field = match object.kind {
+        // alc 18.0.41: no field by its bare name, but in the `OnRun` of a `TableNo` codeunit, which has
+        // a `Rec` row ([`tableno_rec`]).
+        ObjectKind::Codeunit => false,
+        // alc 18.0.41: none in the XMLport's own triggers and its elements'. A request page may have a table.
+        ObjectKind::XmlPort => !object.request_page_tables.is_empty(),
+        _ => true,
+    };
+    (out, may_be_a_field)
 }
 
 /// ENG-800: whether every variable `routine` sees is listed. A nested `#if` hides a declaration, which

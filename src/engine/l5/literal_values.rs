@@ -43,7 +43,7 @@
 use super::Bindings;
 use crate::engine::l4::param_guard::{is_exit_only, loop_vars};
 use crate::program::body::features::{PCFNNode, ValueFact, ValueLabel};
-use crate::program::model::workspace::{FieldOf, ModelRoutine, ModelTable};
+use crate::program::model::workspace::{FieldOf, LabelOwner, ModelRoutine, ModelTable};
 use al_syntax::IdentifierFoldExt;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -282,6 +282,12 @@ fn split_outside_quotes(s: &str, sep: char) -> Vec<&str> {
     out
 }
 
+/// Whether a directive (`#if`, `#pragma`, ...) stands in a declaration's type: which members an option
+/// has, and so their numbers, may differ by build. The `#` of a quoted name is none.
+pub(super) fn holds_directive(type_text: &str) -> bool {
+    split_outside_quotes(type_text, '#').len() > 1
+}
+
 /// The text after the type keyword `kw` (case-insensitive), when `t` starts
 /// with it as a whole word. `None` when the type text holds a comment (it is the raw
 /// declaration text): a comma in it would shift every ordinal after it (sol r1 on ENG-493).
@@ -441,10 +447,12 @@ pub(super) fn table_numbers(tables: &[ModelTable]) -> TableNumbers {
 /// - an integer literal is itself, a text literal its text ([`Val::Text`],
 ///   converted per domain by [`in_domain`]);
 /// - `Enum::"X"::M` is enum `X`'s value `M`;
-/// - `V::M`, `V` an Option- or Enum-typed parameter, local or global of `r`
-///   (or, in an extension, a `protected var` of its base), is `M`'s ordinal
-///   (blank members counted) or the enum value; with no variable `V`, a field
-///   `V` of the implicit `Rec`, as below;
+/// - `V::M`, `V` an Option- or Enum-typed parameter, local, named return value
+///   or global of `r` (or, in an extension, a `protected var` of its base), is
+///   `M`'s ordinal (blank members counted) or the enum value; with no variable
+///   `V`, a field `V` of the implicit `Rec`, as below. A variable that some build
+///   lacks is read as if every build had it, and a declaration of the routine's own
+///   that isn't listed is not seen (ENG-1313);
 /// - `R.F::M`, `R` a record variable of known table whose field `F` is an
 ///   Enum (or an Option whose members the model knows), likewise;
 /// - ENG-345: `Database::T` is `T`'s number (`numbers`: [`table_numbers`]).
@@ -479,8 +487,11 @@ pub(super) fn resolve_label(
         [v] => {
             // ENG-493: an extension's base `protected var`s are in scope too, after the
             // routine's own variables and its object's globals.
-            if let Some(var) = r.variables.find(|x| fold(&x.name) == *v) {
-                return typed_label(&var.declared_type, member);
+            match r.variables.label_owner(|name| fold(name) == *v) {
+                LabelOwner::Typed(ty) | LabelOwner::InSomeBuild(ty) => {
+                    return typed_label(ty, member);
+                }
+                LabelOwner::NoVariable | LabelOwner::MaybeField => {}
             }
             // Round-4 literal routes: `"Enum Name"::Value` (no `Enum::`) names
             // the enum's value when no variable and no field of the implicit
@@ -521,6 +532,89 @@ fn label_set(
     out.sort();
     out.dedup();
     Some(out)
+}
+
+/// ENG-1303: what a routine's conditions say in a run where its parameter `name` (folded), which it
+/// never changes, holds one value of `domain`.
+pub(crate) struct Fixed<'a> {
+    pub(super) name: &'a str,
+    pub(super) domain: &'a Domain,
+    pub(super) resolve: &'a dyn Fn(&ValueLabel) -> Option<Val>,
+    /// `None`: a value that no label of the routine names.
+    pub(super) value: Option<&'a Val>,
+}
+
+impl Fixed<'_> {
+    fn is_in(&self, labels: &[Val]) -> bool {
+        self.value.is_some_and(|v| labels.contains(v))
+    }
+
+    fn arm_labels(&self, labels: &[Option<ValueLabel>]) -> Option<Vec<Val>> {
+        label_set(labels, self.domain, self.resolve, in_domain)
+    }
+
+    fn test_labels(&self, labels: &[Option<ValueLabel>]) -> Option<Vec<Val>> {
+        label_set(labels, self.domain, self.resolve, in_domain_test)
+    }
+
+    /// Whether the condition of the `if` `node` holds; `None` when the value doesn't tell.
+    pub(crate) fn holds(&self, node: &PCFNNode) -> Option<bool> {
+        match node.value_fact()? {
+            ValueFact::Test {
+                name,
+                equal,
+                labels,
+            } if name == self.name => Some(self.is_in(&self.test_labels(labels)?) == *equal),
+            _ => None,
+        }
+    }
+
+    /// The arm of the `case` `node` that runs (`Some(None)`: none does); `None` when the value
+    /// doesn't tell, because an arm before it has a label that isn't read.
+    pub(crate) fn arm<'n>(&self, node: &'n PCFNNode) -> Option<Option<&'n PCFNNode>> {
+        match node.value_fact()? {
+            ValueFact::CaseOn(name) if name == self.name => {}
+            _ => return None,
+        }
+        let mut otherwise = None;
+        for arm in node.children.iter().flatten() {
+            if arm.is_case_else() {
+                otherwise = Some(arm);
+                continue;
+            }
+            let Some(ValueFact::Arm(labels)) = arm.value_fact() else {
+                return None;
+            };
+            if self.is_in(&self.arm_labels(labels)?) {
+                return Some(Some(arm));
+            }
+        }
+        Some(otherwise)
+    }
+
+    /// Every value that a label under `node` names for the parameter.
+    pub(super) fn named(&self, node: &PCFNNode, out: &mut Vec<Val>) {
+        match node.value_fact() {
+            Some(ValueFact::CaseOn(name)) if name == self.name => {
+                for arm in node.children.iter().flatten() {
+                    if let Some(ValueFact::Arm(labels)) = arm.value_fact() {
+                        out.extend(self.arm_labels(labels).unwrap_or_default());
+                    }
+                }
+            }
+            Some(ValueFact::Test { name, labels, .. }) if name == self.name => {
+                out.extend(self.test_labels(labels).unwrap_or_default());
+            }
+            _ => {}
+        }
+        for n in (node.condition_leaves.iter())
+            .chain(&node.children)
+            .chain(&node.else_children)
+            .flatten()
+        {
+            self.named(n, out);
+        }
+    }
 }
 
 /// Whether no value of `held` meets a requirement that it be (or not be) in

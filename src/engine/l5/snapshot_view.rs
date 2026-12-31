@@ -1172,6 +1172,7 @@ pub(super) fn view_pd(
         .filter_map(|s| cone.by_routine.get(s.as_str()))
         .flatten()
         .copied()
+        .filter(|&ix| cone.is_table(ix))
         .collect();
     while let Some(ix) = stack.pop() {
         let (w, bit) = (ix / 64, 1u64 << (ix % 64));
@@ -1198,6 +1199,7 @@ pub(super) fn view_pd(
     let mut producer_fact: Vec<usize> = vec![usize::MAX; cone.producers.len()];
     let mut out = PdArena {
         states: Vec::with_capacity(kept.len()),
+        sends: cone.sends(Some(subjects), |r| super::stable_routine_shared(r, map)),
         ..PdArena::default()
     };
     let mut unmapped_edges: HashSet<usize> = HashSet::new();

@@ -106,6 +106,11 @@ pub enum CapabilityExtra {
         /// ENG-809: al-sem can't prove that the routine sends with this method
         /// ([`super::http_choice`]): who reaches it MAY send, not surely.
         possible: bool,
+        /// ENG-1303: the parameter that chooses the method, and what each caller passes for it: then
+        /// the fact is a producer. Only on the cone's own copy ([`method_choice::mark`]), in no output.
+        ///
+        /// [`method_choice::mark`]: crate::engine::l5::literal_reach::method_choice::mark
+        chosen: Option<Arc<crate::engine::l5::literal_reach::method_choice::MethodChoice>>,
     },
     /// StorageExtra (al-sem `model/capability.ts`). Optional key/value sources +
     /// scope (`User` | `Company` | `Module` | `unknown`).
@@ -1026,7 +1031,7 @@ fn make_direct_facts(
     let http_calls: HashMap<&str, &'static str> = (call_sites.iter())
         .filter_map(|cs| Some((cs.id.as_str(), http_call(cs)?)))
         .collect();
-    let possible = super::http_choice::possible_calls(routine, &http_calls);
+    let possible = super::http_choice::possible_calls(routine, &http_calls, None);
     for cs in &call_sites {
         let Some(http_method) = http_calls.get(cs.id.as_str()).copied() else {
             continue;
@@ -1062,6 +1067,7 @@ fn make_direct_facts(
                 method: http_method.to_string(),
                 body_arg_source,
                 possible: possible.contains(cs.id.as_str()),
+                chosen: None,
             }),
         });
     }
@@ -1924,6 +1930,7 @@ pub(crate) fn extra_to_json(e: &CapabilityExtra) -> serde_json::Value {
             method,
             body_arg_source,
             possible,
+            chosen: _,
         } => {
             let mut m = serde_json::Map::new();
             m.insert("kind".into(), json!("http"));
@@ -2071,7 +2078,23 @@ fn frame_bound(entry: &ConeFactEntry) -> bool {
 /// fact carries its operation id (`direct_facts_for_routine`); the producer
 /// collection in `compose_inherited_cones` `expect`s it.
 fn is_producer(f: &CapabilityFact) -> bool {
-    fact_pd_index(f).is_some()
+    producer_param(f).is_some()
+}
+
+/// The parameter that a producer's effect depends on in its owner's frame: whether the record is
+/// temporary ([`fact_pd_index`]), or which HTTP method is sent (ENG-1303).
+pub(crate) fn producer_param(f: &CapabilityFact) -> Option<u32> {
+    fact_pd_index(f).or_else(|| method_choice(f).map(|c| c.param()))
+}
+
+/// What chooses the method of an HTTP call (ENG-1303).
+pub(crate) fn method_choice(
+    f: &CapabilityFact,
+) -> Option<&crate::engine::l5::literal_reach::method_choice::MethodChoice> {
+    match &f.extra {
+        Some(CapabilityExtra::Http { chosen, .. }) => chosen.as_deref(),
+        _ => None,
+    }
 }
 
 /// A routine's raw direct facts deduplicated by [`inherited_fact_key`]
@@ -4715,10 +4738,10 @@ fn compose_inherited_cones(
                 .flatten()
                 .filter(|f| is_producer(f))
                 .map(move |f| {
-                    let op = f
-                        .witness_operation_id
-                        .as_deref()
-                        .expect("a producer has a witness operation id");
+                    // An HTTP call has only its call site (ENG-1303).
+                    let op = (f.witness_operation_id.as_deref())
+                        .or(f.witness_callsite_id.as_deref())
+                        .expect("a producer has a witness operation or call site");
                     (id.as_str(), op, f)
                 })
         })
@@ -5631,7 +5654,21 @@ pub(crate) fn compose_cone_over_graph_retained(
     // ENG-762: the fold CUTS `configured` edges (code facts over G'), and splits a
     // dispatcher's own facts in its arms out of its direct facts (Opus P1-3).
     let (g, cut) = build_cut_typed_edge_graph(typed, nodes, &DeadSites::of(routines));
-    let (code_direct, own_configured) = CodeDirect::split(direct_in, configured);
+    let (mut code_direct, own_configured) = CodeDirect::split(direct_in, configured);
+    // Engine limits B2: a collided id's row holds every arm's sites, for the
+    // PD substitution's bindings and the guard carry.
+    let unions = crate::program::model::projection::merged_site_rows(routines);
+    let routines_by_id =
+        crate::program::model::projection::by_id_with_site_unions(routines, &unions);
+    // ENG-1303: the calls whose method a parameter chooses, resolved per caller as producers.
+    let chosen = crate::engine::l5::literal_reach::method_choice::mark(
+        &code_direct,
+        &g,
+        routines,
+        &routines_by_id,
+        platform,
+    );
+    code_direct.code.extend(chosen);
     let direct_in = &code_direct;
     let mut adjacency: HashMap<String, Vec<String>> = HashMap::new();
     for (from, list) in &g.outgoing {
@@ -5692,11 +5729,6 @@ pub(crate) fn compose_cone_over_graph_retained(
     drop(s_dedup);
     let _t_compose = crate::engine::l5::detector_context::cones_census::start();
     let s_frames = crate::engine::perf_trace::span("cone", "cone.frames");
-    // Engine limits B2: a collided id's row holds every arm's sites, for the
-    // PD substitution's bindings and the guard carry.
-    let unions = crate::program::model::projection::merged_site_rows(routines);
-    let routines_by_id =
-        crate::program::model::projection::by_id_with_site_unions(routines, &unions);
     // ENG-762: over G', so a dispatcher's configured site has no callee here (its frame reads
     // it as `Unknown`: sound, less precise), and the producer solve links no producer across
     // the cut; both are code-only, as the fold.
