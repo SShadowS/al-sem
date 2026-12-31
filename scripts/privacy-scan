@@ -30,20 +30,27 @@ The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bd
           snapshot is a hit, as a copied line of it is. A longer list that holds a private one
           is a hit too, and so is one over any number of added lines in a row
   path    a private source path (relative to its root) or a private `.al` file name; and in
-          any scanned text (TLS-454) the name of an `.al` file of the private source or the
-          released snapshot, a private checkout folder (paths.txt), and anything below the
+          any scanned text (TLS-454) the name of an `.al` file of the private source, the
+          released snapshot or a release, a private checkout folder (paths.txt), and anything below the
           pinned baseline's folder (its name alone, or with Cloud or Test, may stay); a
           dependency's file name counts as a private one (files.txt)
-  name    an object name of the private source that the released snapshot does not show
-          (TLS-514: neither declares nor uses; a dependency's object it uses is public):
-          whole identifier, case-insensitive; also written together, alone or inside a
-          longer identifier (`TestSalesLedgerPost`, `sales_ledger`), when it has two words
+  name    an object name of the private source, or a name in <privacy dir>/names.txt, that is
+          not public. Public is one that the released snapshot shows (it declares or uses it)
+          AND that is nobody else's (TLS-523): a release declares an object or procedure of
+          that name, or Microsoft's source has it (a name of one word, or with spaces: in
+          double quotes; one written together: as any whole word). That a release declares
+          it is not enough.
+          Whole identifier, case-insensitive; also written together, alone or inside a
+          longer identifier (`TestSalesLedgerPost`, `sales_ledger`), when it has two words:
+          there Microsoft's having it is enough
   procedure  (TLS-514) a procedure name of the private source with three words or more
-          (`PostSalesLedger`), whole identifier, case-insensitive, that neither the released
-          snapshot nor Microsoft's source has. No rule for two words, fields or variables:
-          most hits were false. In snake_case (`post_sales_ledger_now`) from four words on:
-          shorter ones are how our own Rust functions are named
+          (`PostSalesLedger`), whole identifier, case-insensitive, that is not public either
+          (Microsoft's having it is enough). No rule for two words, fields or variables
+          (names.txt holds the known ones): most hits were false. In snake_case
+          (`post_sales_ledger_now`) from four words on: shorter ones are how our own Rust
+          functions are named
   number  (TLS-514) an object number of seven digits or more whose object's name is private
+          and that the released snapshot does not show
   partner a name in <privacy dir>/partners.txt (with an empty list the verdict line says
           that no partner names were checked; a missing list is refused)
   count   a count of the private workspace's own objects, findings or files within
@@ -64,25 +71,34 @@ Every private name and path lives in the privacy folder, never in this public sc
   partners.txt  partner names
   owners.txt    the names a count may not stand beside (at least one); an all-capitals
                 name matches in that case only, any other in any case
-  paths.txt     `private=<folder>` (one or more) and `public=<folder>`: the private
-                source roots and the released snapshot, when the settings below are unset;
+  released.txt  (TLS-523) the source folders of the app's releases, one a line (at least one),
+                when ALSEM_PRIVACY_CDO is unset: absolute, and none of them holds, or lies in,
+                the repository or a private root
+  names.txt     (TLS-523) more private names (at least one), of any kind (a field, a two-word
+                procedure), that the `name` rule looks for: write each in its own spelling,
+                without double quotes. A field, a variable or a procedure of one or two words,
+                of any private app, is caught only when it stands here
+  paths.txt     `private=<folder>` (one or more) and `public=<folder>` (exactly one): the
+                private source roots and the released snapshot, when the settings below are
+                unset;
                 `checkout=<text>`: a folder name or path no text may hold (any case, written
                 with `/`, which matches a backslash too). At least one, or the scan refuses;
                 with no paths.txt at all the verdict line says they were not checked;
                 `microsoft=<folder>` (optional): Microsoft's source, for `options`,
-                `procedure` and names written together
+                `procedure` and `name`
   files.txt     (TLS-514) the `.al` file names inside the dependencies' packages (at least
                 one), less the names Microsoft's source has too (their source stands under
                 a private= root in files with other names)
   allow.txt     (TLS-514, optional) false hits: `<name> | <reason>`, an object, procedure or
                 file name or an object number; an entry without a reason is refused
 Lists hold one entry a line, in UTF-8; `#` starts a comment line. Without the folder, or without
-partners.txt, owners.txt, files.txt or the source folders, the scan says what is missing and ends with
+partners.txt, owners.txt, files.txt, names.txt or the source folders, the scan says what is missing and ends with
 exit 2: a machine that has no lists (GitHub's) can pass nothing.
 
 Settings: ALSEM_PRIVACY_DIR (/work/.al-sem/privacy); ALSEM_PRIVACY_DO (the private
 roots, colon-separated; unset: paths.txt's, plus DO_WS when set, TLS-413) and
-ALSEM_PRIVACY_CDO (the released snapshot; unset: paths.txt's). The privacy folder must
+ALSEM_PRIVACY_CDO (the released snapshot, then the releases, colon-separated; one folder alone is
+both; unset: paths.txt's and released.txt's). The privacy folder must
 not be inside the repository scanned: a list of private names in a public repo would
 publish them.
 """
@@ -127,6 +143,11 @@ OBJECT_RE = re.compile(
 PROCEDURE_RE = re.compile(r'\b(?:procedure|event)\s+(?:"([^"\n]+)"|(\w+))\s*\(', re.IGNORECASE)
 WORD_RE = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+')
 MIN_PROCEDURE_WORDS = 3
+# ⟨TLS-523⟩ What follows an object's header, on its line or a later one. Before anything else the
+# object is only used: a wrapped return type stands on a line of its own too.
+AFTER_HEADER_RE = re.compile(r"\s*(?:\{|(?:extends|implements)\b)", re.IGNORECASE)
+# Comments and text strings (`@'...'` over several lines) declare nothing; a quoted name (group 1) stays.
+NO_CODE_RE = re.compile(r"""("[^"\n]*")|@'[^']*(?:''[^']*)*'|'[^'\n]*'|/\*.*?\*/|//[^\n]*""", re.DOTALL)
 # In snake_case (`post_sales_ledger_now`) one word more: our own Rust functions are named so.
 MIN_SNAKE_WORDS = 4
 # An object number worth a rule: below seven digits it is anybody's (50100), or a plain amount.
@@ -353,6 +374,19 @@ def objects(text):
     return [(m.group(2) or m.group(3), m.group(1)) for m in found if m]
 
 
+def declared_names(text):
+    """⟨TLS-523⟩ The objects and procedures an AL file declares, in lower case. Lines that only
+    use an object (`table "X" = R,` of a permission list, `page "X";`) declare nothing."""
+    text = NO_CODE_RE.sub(lambda m: m.group(1) or " ", text)
+    names, at = {a or b for a, b in PROCEDURE_RE.findall(text)}, 0
+    for line in text.split("\n"):
+        m = OBJECT_RE.match(line)
+        if m and AFTER_HEADER_RE.match(text, at + m.end()):
+            names.add(m.group(2) or m.group(3))
+        at += len(line) + 1
+    return {n.lower() for n in names}
+
+
 def words(name):
     """⟨TLS-514⟩ The words of an identifier or name, in lower case; any letter counts (`Ø`)."""
     shape = name if name.isascii() else "".join(
@@ -420,6 +454,10 @@ def main(argv):
     partners = entries("partners.txt", "partner list")
     owners = entries("owners.txt", "owner list", at_least_one=True)
     dep_files = {n.lower() for n in entries("files.txt", "file name list", at_least_one=True)}
+    listed = entries("names.txt", "name list", at_least_one=True)
+    for k, n in enumerate(listed, 1):
+        if '"' in n:  # it would only match a text that has the quotes too
+            die(f"names.txt entry {k} holds a double quote")
     # ⟨TLS-514⟩ Optional: without it nothing is let through, so there are only more hits.
     allowed = set()
     if os.path.exists(os.path.join(pdir, "allow.txt")):
@@ -428,7 +466,7 @@ def main(argv):
             if not name or not reason:
                 die(f"allow.txt entry {k} is no `<name> | <reason>`")
             allowed.add(name.lower())
-    # The private roots and the released snapshot: the settings, else paths.txt.
+    # The private roots and the releases: the settings, else paths.txt and released.txt.
     if (os.environ.get("ALSEM_PRIVACY_DO") and os.environ.get("ALSEM_PRIVACY_CDO")
             and not os.path.exists(os.path.join(pdir, "paths.txt"))):
         paths = []
@@ -448,21 +486,31 @@ def main(argv):
     dos = list(dict.fromkeys(os.path.realpath(d) for d in dos))
     if not dos:
         die("no private source root (ALSEM_PRIVACY_DO, or private= in paths.txt)")
-    publics = [l[len("public="):] for l in paths if l.startswith("public=")]
-    cdo = os.environ.get("ALSEM_PRIVACY_CDO") or (publics[0] if len(publics) == 1 else "")
-    if not cdo:
-        die("no released snapshot (ALSEM_PRIVACY_CDO, or exactly one public= in paths.txt)")
-    cdo = os.path.realpath(cdo)
-    for name, d in ([("private source", d) for d in dos] + [("released snapshot", cdo)]
-                    + [("Microsoft source", d) for d in microsoft]):
+    cdo = list(filter(None, os.environ.get("ALSEM_PRIVACY_CDO", "").split(":")))
+    if cdo:
+        snapshot, releases = cdo[0], cdo[1:] or cdo
+    else:
+        publics = [l[len("public="):] for l in paths if l.startswith("public=")]
+        if len(publics) != 1:
+            die("no released snapshot (ALSEM_PRIVACY_CDO, or exactly one public= in paths.txt)")
+        snapshot, releases = publics[0], entries("released.txt", "list of releases", at_least_one=True)
+    for name, d in ([("private source", d) for d in dos] + [("released snapshot", snapshot)]
+                    + [("release", d) for d in releases] + [("Microsoft source", d) for d in microsoft]):
         if not os.path.isdir(d):
             die(f"no {name} folder {d}")
+    # A commit must not make its own names public, nor a private folder all of its names.
+    for d in releases:
+        real = os.path.realpath(d)
+        if not os.path.isabs(d):
+            die(f"release {d} is a relative path")
+        if any(os.path.commonpath([real, p]) in (real, p) for p in (rtop, *dos)):
+            die(f"release {d} holds, or lies in, the repository or a private source folder")
     owner_res = [re.compile(r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])',
                             0 if n.isupper() else re.IGNORECASE) for n in owners]
 
     # The private source, by normalized line; its paths and file names.
     do_lines, do_paths, do_names, do_options = set(), set(), set(dep_files), set()
-    do_objects, do_procedures = set(), set()
+    do_objects, do_procedures = {(n, None) for n in listed}, set()
     for do in dos:
         files = al_files(do)
         if not files:
@@ -479,25 +527,34 @@ def main(argv):
             do_options |= option_keys(text)
             do_objects.update(objects(text))
             do_procedures.update(a or b for a, b in PROCEDURE_RE.findall(text))
-    # What the released app declares, and ⟨TLS-514⟩ what else its source shows: every
-    # identifier and quoted name in it, a dependency's object it uses included.
-    released, declared, shown = set(), set(), set()
-    for p in al_files(cdo):
-        released.add(os.path.basename(p).lower())
-        text = read_al(p)
-        declared |= {n.lower() for n, _ in objects(text)}
-        shown |= set(re.findall(r'\w+|"[^"\n]+"', text.lower())) | set(re.findall(r"\w+", text.lower()))
-    if not released:
-        die(f"no .al file under {cdo}")
+    # ⟨TLS-514⟩ What the released snapshot shows: every identifier and quoted name in it. And
+    # ⟨TLS-523⟩ what the releases declare: a name one only uses is another app's.
+    released, shown, shown_objects, declared = set(), set(), set(), set()
+    for d in dict.fromkeys([snapshot, *releases]):
+        files = al_files(d)
+        if not files:
+            die(f"no .al file under {d}")
+        for p in files:
+            released.add(os.path.basename(p).lower())
+            text = read_al(p)
+            if d == snapshot:
+                shown_objects |= {n.lower() for n, _ in objects(text)}
+                shown |= set(re.findall(r'\w+|"[^"\n]+"', text.lower())) | set(re.findall(r"\w+", text.lower()))
+            if d in releases:
+                declared |= declared_names(text)
 
-    # A one-word object name without quotes may be any word of a comment there.
-    def is_public(name):
+    # Both are asked: a name needs the snapshot AND a release (or Microsoft's source) to be public.
+    # A one-word object name without quotes may be any word of a comment in the snapshot.
+    def is_shown(name):
         n = name.lower()
-        return (n in allowed or n in declared or f'"{n}"' in shown
-                or len(words(name)) > 1 and n in shown)
+        return n in shown_objects or f'"{n}"' in shown or len(words(name)) > 1 and n in shown
+
+    def is_public(name):
+        return name.lower() in allowed or is_shown(name) and name.lower() in declared
 
     private_objects = [(n, number) for n, number in do_objects if not is_public(n)]
-    name_res = [bounded(n) for n in sorted({n.lower() for n, _ in private_objects})]
+    # In every spelling there is: Microsoft's source is asked for each.
+    name_res = [(n, bounded(n)) for n in sorted({n for n, _ in private_objects})]
     # Names as an identifier may write them, each with the spellings it stands for: an object's
     # written together (two words at least); a procedure's plain, and from four words on without
     # its underscores and spaces (`post_sales_ledger_now`); a quoted one's between quotes.
@@ -508,7 +565,9 @@ def main(argv):
     longest = max(map(len, together), default=0)
     for n in do_procedures:
         low, count = n.lower(), len(words(n))
-        if count < MIN_PROCEDURE_WORDS or low in shown or f'"{low}"' in shown or low in allowed:
+        # As a whole word there: `shown_objects` may hold the start of one (`PostLedgerNowØ`).
+        seen = (low in shown or f'"{low}"' in shown) and low in declared
+        if count < MIN_PROCEDURE_WORDS or seen or low in allowed:
             continue
         if re.fullmatch(r"\w+", n):
             procedures.setdefault(low.strip("_"), set()).add(n)
@@ -519,7 +578,7 @@ def main(argv):
     # A table and a page may share a number: one that is a public object's too is no hit.
     numbers = ({k for _, k in private_objects if k and OBJECT_NUMBER_RE.fullmatch(k)}
                - {k for n, k in do_objects if is_public(n)} - shown - allowed)
-    partner_res = [bounded(n) for n in partners]
+    partner_res = [(n, bounded(n)) for n in partners]
     # ⟨TLS-454⟩ `.al` file names and checkout folders as they may stand in a text line.
     do_names -= allowed
     do_paths -= allowed  # a file at the top of a private root
@@ -609,6 +668,11 @@ def main(argv):
                 return True
         return False
 
+    # One word, or words with spaces, may stand in any comment there: only a quoted one counts.
+    def microsofts_name(name):
+        plain = re.fullmatch(r"\w+", name) and len(words(name)) > 1
+        return microsoft_has(name if plain else f'"{name}"')
+
     def identifier_rules(text):
         found = []
         # The `n` of an escaped `\n` before a name may be no part of it.
@@ -616,11 +680,11 @@ def main(argv):
         named = {n for t in tokens for n in (*procedures.get(t.lower().strip("_"), ()),
                                              *long_procedures.get(t.lower().replace("_", ""), ()))}
         named |= {n for n, r in quoted if r.search(text)}
-        if any(not microsoft_has(n) for n in named):
+        if any(not microsofts_name(n) for n in named):
             found.append("procedure (a procedure name of the private source)")
-        named = {n for t in tokens if t.lower() not in shown
+        named = {n for t in tokens if t.lower() not in shown or t.lower() not in declared
                  for r in names_in(t, together, longest) for n in together[r]}
-        if any(not microsoft_has(n) for n in named):
+        if any(not microsofts_name(n) for n in named):
             found.append("name (a private object name written together)")
         # Seven digits in a row inside a hash are chance.
         plain = re.sub(r"\b[0-9a-f]{12,}\b", " ", text)
@@ -635,11 +699,11 @@ def main(argv):
             found.append("source (a copied line of the private source)")
         if options(text):
             found.append("options (an option list of the private source)")
-        for i, r in enumerate(name_res):
-            if r.search(text):
-                found.append(f"name (unreleased private object name #{i + 1} of {len(name_res)})")
+        for i, (n, r) in enumerate(name_res):
+            if r.search(text) and not (is_shown(n) and microsofts_name(n)):
+                found.append(f"name (private name #{i + 1} of {len(name_res)})")
                 break
-        for i, r in enumerate(partner_res):
+        for i, (_, r) in enumerate(partner_res):
             if r.search(text):
                 found.append(f"partner (partners.txt entry {i + 1})")
                 break
@@ -686,7 +750,8 @@ def main(argv):
             a, b = norm(a).rstrip("\\").rstrip(), WRAP_START_RE.sub("", norm(b))
             both = f"{a} {b}"
             for what, names in (("name", name_res), ("partner", partner_res)):
-                if any(m.start() < len(a) < m.end() for r in names for m in r.finditer(both)):
+                found = [n for n, r in names if any(m.start() < len(a) < m.end() for m in r.finditer(both))]
+                if any(what == "partner" or not (is_shown(n) and microsofts_name(n)) for n in found):
                     hits.append(f"{where}: {what} (wrapped: it starts on the line before)")
             if (copied(both) or copied(a + b)) and not copied(a) and not copied(b):
                 hits.append(f"{where}: source (a copied line, wrapped: it starts on the line before)")
