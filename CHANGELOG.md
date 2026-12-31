@@ -358,6 +358,21 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Fixed (ENG-1318: a table extension with the number of a table in its app)
+
+- A table and a table extension of one app may have the same number. al-sem could then take the extension's name for
+  the table's, depending on which file it read last. That gave a wrong `no`, or an answer without the place:
+  - `prove ... writes-table:<table> --op ...` and `prove ... throws-error --table <table>`;
+  - any question about code behind a check such as `if Ref.Number <> Database::<table> then exit;`;
+  - an operation on the table with an event subscriber that al-sem can't fully read.
+- `impact` could name the extension where a changed write is one of the table.
+- These answers now name the table, in any order of the files. 3.1.0 has the same fault.
+- An extension stood for a table that isn't loaded when it had that table's name, such as its base's. With a table of
+  the extension's number in the same app, a record of the missing table then counted as that other table: a wrong `no`,
+  or a wrong `yes` for a question about the other table. The missing table now counts as not loaded, whatever the
+  extension's name. Where no table has the extension's number, `throws-error --table <missing table>` can now say
+  `unknown` where it said `yes`.
+
 ### Fixed (ENG-1344, ENG-1044: the editor kept an old call after an edit in another file)
 
 - After certain edits in one file, the call hierarchy in the editor kept showing the old calls in other files, until a

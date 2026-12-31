@@ -68,6 +68,27 @@ fn an_error_for_some_values_is_named_so() {
     assert_eq!(labels, ["ERROR_IMPLICIT", "ERROR_IMPLICIT for some values"]);
 }
 
+/// ENG-1318: a table extension with a table's number has a row under the table's id. A write is named
+/// after the table, whichever stands first.
+/// Break: `Names::new` takes the last row's name -> "Crate Ext" with the table first.
+#[test]
+fn a_write_is_named_after_the_table_not_an_extension_of_its_number() {
+    let table = "table 50400 Crate { fields { field(1; No; Integer) { } } }\n";
+    let ext = "tableextension 50400 \"Crate Ext\" extends Bin { fields { field(50400; Lid; Integer) { } } }\n";
+    let rest = "table 50401 Bin { fields { field(1; No; Integer) { } } }
+codeunit 50402 Asker { procedure Go() var C: Record Crate; begin C.Insert(); end; }\n";
+    for source in [[table, ext, rest].concat(), [ext, table, rest].concat()] {
+        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &[("src/T.al".to_string(), source)],
+            "22222222-0000-0000-0000-000000001318",
+        );
+        let go = m.workspace.routines.iter().find(|r| r.name == "Go");
+        let table = go.unwrap().record_operations[0].table_id.as_deref();
+        let rcx = crate::engine::l5::routine_rollup::RollupCx::new(&m, &[]);
+        assert_eq!(Names::new(&m, &rcx).table(table.unwrap()), "Crate");
+    }
+}
+
 /// Engine limits B2 (per-arm ids): `Work` is declared in two `#if` arms (arm A
 /// inserts `IK A`, arm B, the second row, inserts `IK B` after a call), and
 /// `Target` is called from both arms of `Caller`. A summary holds every arm's

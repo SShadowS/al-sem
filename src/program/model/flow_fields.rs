@@ -369,8 +369,8 @@ fn field_sel(arg: &str) -> FieldSel {
 /// as `SymbolTable` indexes them), and by name or number as the program's
 /// resolver binds them, seen from the app the reference is written in
 /// (ENG-218: ENG-194's `SymbolTable::table_by_name_from` /
-/// `table_by_number_from`: the app's dependency closure, a real table over a
-/// stub, a moved/removed table giving way to a live one; two left decline).
+/// `table_by_number_from`: the app's dependency closure, never a stub, a
+/// moved/removed table giving way to a live one; two left decline).
 struct Tables<'a> {
     by_id: HashMap<&'a str, &'a ModelTable>,
     symbols: super::symbol_table::SymbolTable<'a>,

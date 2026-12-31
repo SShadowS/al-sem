@@ -2938,11 +2938,10 @@ impl<'a> ReachBase<'a> {
             &frames,
             &value_frames,
         );
-        let table_names = model
-            .workspace
-            .tables
-            .iter()
-            .map(|t| (t.id.as_str(), Arc::from(t.name.fold_identifier())))
+        // ENG-1318: an extension's row may have the number, so the id, of a table. No test shows it here:
+        // these names decide only where `RecRefFlow` did not settle.
+        let table_names = (tables_by_id.iter())
+            .map(|(id, t)| (*id, Arc::from(t.name.fold_identifier())))
             .collect();
         // B7/L23: the sites under asserterror, and the isolated events.
         let mut under_asserterror: HashSet<&str> = HashSet::new();

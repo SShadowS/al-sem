@@ -309,6 +309,7 @@ mod cli_eng12_record_ops;
 mod cli_eng1302_written_namespace;
 mod cli_eng1303_chosen_method;
 mod cli_eng1307_own_record;
+mod cli_eng1318_extension_with_a_tables_number;
 mod cli_eng131_event_fold;
 mod cli_eng131_grouping_fold;
 mod cli_eng1331_http_places;

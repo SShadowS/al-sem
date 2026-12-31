@@ -52,7 +52,7 @@ use crate::engine::l5::terminal_facts::{TerminalSite, TerminalTemp};
 use crate::program::body::features::{PAnchor, PCallee};
 use crate::program::body::rules::{MessageSource, RuleKind};
 use crate::program::body::site_guards::{GuardArm, GuardKind};
-use crate::program::model::workspace::{Model, ModelRoutine};
+use crate::program::model::workspace::{Model, ModelRoutine, table_by_id_preferring_real};
 use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -1321,11 +1321,10 @@ fn slice_over<'a>(
         (None, None) => unreachable!("one of the two was built"),
     };
     out.complete = true;
-    let table_names: HashMap<&str, &str> = model
-        .workspace
-        .tables
-        .iter()
-        .map(|t| (t.id.as_str(), t.name.as_str()))
+    // ENG-1318: an extension's row may have the number, so the id, of a table.
+    let table_names: HashMap<&str, &str> = table_by_id_preferring_real(&model.workspace.tables)
+        .into_iter()
+        .map(|(id, t)| (id, t.name.as_str()))
         .collect();
     let fits = |effect_type: &str, resource: Option<&str>| match &req.question {
         SliceQuestion::Errors => matches!(effect_type, "ERROR_THROW" | "ERROR_IMPLICIT"),
