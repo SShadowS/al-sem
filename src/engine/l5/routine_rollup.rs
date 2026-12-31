@@ -2531,6 +2531,9 @@ pub struct RoutineRollup {
     /// Tables listed only by literal-dead rows or refined out, id → display.
     pub literal_dead: BTreeMap<String, String>,
     pub literal_dead_rows: Vec<usize>,
+    /// ENG-1331: per HTTP row of those whose removal assumes that no loaded
+    /// subscriber changes a value: that assumption and the site, as a sentence.
+    pub literal_dead_http: Vec<String>,
     /// Own COMMIT rows (live).
     pub commit_sites: Vec<usize>,
     /// COMMIT rows the root's literal arguments rule out (output validation
@@ -3007,6 +3010,19 @@ impl RoutineRollup {
         r.totals.commit_dead_sentences =
             crate::engine::l5::literal_reach::AssumptionRecord::sentences(&records);
         r.totals.commit_dead_records = records.iter().map(|x| x.to_json()).collect();
+        let said = r.literal_dead_rows.iter().filter_map(|&i| {
+            let e = &entry.effects[i];
+            let keeps = e.flow_notes.iter().flat_map(|n| &n.assumed);
+            let keeps: Vec<String> = keeps.map(|k| k.statement()).collect();
+            let at = e.site_text().unwrap_or_else(|| "a place not known".into());
+            (e.effect_type == "HTTP" && !keeps.is_empty()).then(|| {
+                format!(
+                    "{at} (assumes no further subscriber: {})",
+                    keeps.join(", and ")
+                )
+            })
+        });
+        r.literal_dead_http = said.collect();
         r.totals.kinds_partial = FAMILIES
             .iter()
             .map(|(key, _)| *key)
@@ -4676,12 +4692,15 @@ pub fn configured_lines(
 
 /// ENG-762: the places no code route runs and a configured one may, also of an effect the code
 /// has elsewhere (`arm_places`): the totals; with `--detail` one line per effect, the workspace
-/// places named. What is not listed is said with its count.
+/// places named. What is not listed is said with its count. HTTP has its line without `--detail`
+/// too: the class's other lines name one of its places, or none when code has an HTTP call as well
+/// (ENG-1331).
 fn arm_place_lines(entry: &DigestEntryFull, cx: &RollupCx<'_>, o: RenderOpts) -> Vec<String> {
     place_lines(&entry.arm_places, cx, o.detail, o.detail_input())
 }
 
-/// [`arm_place_lines`] of `p`; `list`: name the places, else `input` says what names them.
+/// [`arm_place_lines`] of `p`; `list`: name the places, else HTTP's only and `input` says what
+/// names the others.
 pub(crate) fn place_lines(
     p: &crate::engine::l5::arm_places::ArmPlaces,
     cx: &RollupCx<'_>,
@@ -4722,7 +4741,10 @@ pub(crate) fn place_lines(
         )
     };
     let head = "  places only a configured workflow runs:";
-    if let ([e], true) = (p.effects.as_slice(), list) {
+    let named = |e: &crate::engine::l5::arm_places::ArmEffect| list || e.effect_type == "HTTP";
+    if let [e] = p.effects.as_slice()
+        && named(e)
+    {
         return vec![format!("{head} {}", row(e, " (not listed)"))];
     }
     let mut parts = Vec::new();
@@ -4740,9 +4762,8 @@ pub(crate) fn place_lines(
         p.undecided_sites,
     ));
     let mut out = vec![format!("{head} {}", parts.join(", "))];
-    if list {
-        out.extend(p.effects.iter().map(|e| format!("    {}", row(e, ""))));
-    }
+    let rows = p.effects.iter().filter(|e| named(e));
+    out.extend(rows.map(|e| format!("    {}", row(e, ""))));
     out
 }
 
@@ -5111,7 +5132,17 @@ pub fn literal_dead_lines(r: &RoutineRollup, o: RenderOpts) -> Vec<String> {
         let names: Vec<&str> = r.literal_dead.values().map(String::as_str).collect();
         s.push_str(&format!(": {}", names.join(", ")));
     }
-    vec![s]
+    let mut out = vec![s];
+    let http = &r.literal_dead_http;
+    let shown = if o.detail { http.len() } else { 5 };
+    // Code's calls only: a workflow may run the same one, and another call may stand on its line.
+    let not_run = "  code doesn't run an HTTP call at";
+    out.extend(http.iter().take(shown).map(|s| format!("{not_run} {s}")));
+    if http.len() > shown {
+        let (n, all) = (http.len() - shown, o.detail_input());
+        out.push(format!("{not_run} … and {n} more ({all} lists them)"));
+    }
+    out
 }
 
 /// `temporary records (not writes)` (design §4.1 section 15).

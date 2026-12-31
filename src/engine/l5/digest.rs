@@ -1214,8 +1214,8 @@ fn edge_to_hop(edge: &SnapshotGraphEdge, idx: &FingerprintIndexes) -> Option<Wit
 }
 
 /// `factEquivalent` (witness.ts). resourceId compared ONLY when BOTH Some (asymmetric).
-/// resourceArgSource compared via canonical JSON when both Some. dispatch → objectType
-/// compared (undefined-tolerant).
+/// resourceArgSource compared via canonical JSON when both Some. An HTTP call's method compared
+/// always. dispatch → objectType compared (undefined-tolerant).
 fn fact_equivalent(a: &Fact, b: &Fact) -> bool {
     if a.op() != b.op() {
         return false;
@@ -1226,6 +1226,9 @@ fn fact_equivalent(a: &Fact, b: &Fact) -> bool {
     if let (Some(ra), Some(rb)) = (a.resource_id(), b.resource_id())
         && ra != rb
     {
+        return false;
+    }
+    if http_method_of(a) != http_method_of(b) {
         return false;
     }
     if let (Some(sa), Some(sb)) = (a.resource_arg_source(), b.resource_arg_source())
@@ -1245,6 +1248,13 @@ fn fact_equivalent(a: &Fact, b: &Fact) -> bool {
         }
     }
     true
+}
+
+fn http_method_of(f: &Fact) -> Option<&str> {
+    match f.extra() {
+        Some(SnapCapabilityExtra::Http { method, .. }) => Some(method),
+        _ => None,
+    }
 }
 
 fn dispatch_object_type(f: &Fact) -> Option<&str> {
@@ -1847,7 +1857,7 @@ impl<'i> HopCache<'i> {
 /// Every field of an inherited fact that [`is_bfs_carrier`] reads from it: the
 /// `(op, resource_kind)` bucket, the temp class, and what `fact_equivalent(d,
 /// fact)` reads from `fact` (resource id, the `resourceArgSource` JSON it
-/// compares, and the dispatch object type, present exactly when the fact is a
+/// compares, the HTTP method, and the dispatch object type, present exactly when the fact is a
 /// dispatch). Two facts with equal keys have the same carriers.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CarrierKey {
@@ -1855,6 +1865,7 @@ struct CarrierKey {
     resource_kind: String,
     resource_id: Option<String>,
     resource_arg_source_json: Option<String>,
+    http_method: Option<String>,
     dispatch_object_type: Option<String>,
     known_temp: bool,
 }
@@ -1866,6 +1877,7 @@ impl CarrierKey {
             resource_kind: fact.resource_kind().to_string(),
             resource_id: fact.resource_id().map(str::to_string),
             resource_arg_source_json: fact.resource_arg_source().map(value_source_json),
+            http_method: http_method_of(fact).map(str::to_string),
             dispatch_object_type: dispatch_object_type(fact).map(str::to_string),
             known_temp: is_known_temp_snap(fact),
         }
@@ -3098,6 +3110,18 @@ fn reconstruct_site_witnesses<'i>(
     carrier_cache: &CarrierCache<'i>,
     site_dags: &mut HashMap<CarrierKey, Rc<WitDag<'i>>>,
 ) -> SiteWitnesses<'i> {
+    // ENG-1331: a routine keeps one inherited HTTP call per method
+    // (`capability_cone::inherited_fact_key`). It stands for every call with the method, so its
+    // sites are asked for without its URL: by the URL's source, the others got no row.
+    let any_url: Fact;
+    let fact = if http_method_of(fact).is_some() {
+        let mut fields = fact.fields();
+        fields.resource_arg_source = None;
+        any_url = fields.into();
+        &any_url
+    } else {
+        fact
+    };
     let carriers = carrier_cache.of(fact, idx);
     let dag = Rc::clone(site_dags.entry(CarrierKey::of(fact)).or_insert_with(|| {
         let keep = carrier_cache.reaching(fact, idx);
@@ -4359,8 +4383,8 @@ fn detail_json(detail: &[(String, String)]) -> String {
 ///     (called on the CURRENT fact as `b`, in the Case-C carrier set and its
 ///     terminal) — an easy field to miss because it lives OUTSIDE `extra`, but
 ///     it changes `fact_equivalent`'s result and therefore the witness.
-///   - `extra` (serialized) — carries `dispatch`'s `objectType` (also read by
-///     `fact_equivalent`) and `table`'s `temp_state` (read directly in the loop for
+///   - `extra` (serialized) — carries `dispatch`'s `objectType` and `http`'s `method` (also read
+///     by `fact_equivalent`) and `table`'s `temp_state` (read directly in the loop for
 ///     the physical-write filter), plus every other extra field the (currently
 ///     unread-elsewhere) variants carry — over-included defensively.
 ///   - the three first-hop ids (`fact_first_hop`), the temp class (in `extra`) and

@@ -82,12 +82,12 @@ fn routine<'s>(source: &'s str, f: &Value) -> &'s str {
     name.expect("a procedure's line").split('(').next().unwrap()
 }
 
-/// The digest lists both calls: a row's own site search finds only calls with the row's URL.
+/// The digest lists both calls: a row's own site search finds only calls with the row's method.
 /// (`--detail`, since the short answer folds a second HTTP row to its line.)
 /// Discrimination: as the module's, the farther call is gone.
 #[test]
 fn a_digest_lists_both_methods() {
-    // `Shared` (one URL, so one site search finds both) is the control: no call twice.
+    // `Shared` (one URL for both methods) is the control: no call twice.
     for name in ["TwoCallees", "FarGet", "Shared", "Ping"] {
         let routine = format!("Parcel Desk::{name}");
         let doc = alsem("", &["digest", ".", "--detail", "--routine", &routine]);

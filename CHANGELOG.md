@@ -953,12 +953,28 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
   in `Hand` counts as certain for the caller too.
 - For `Client.Send` the reported method is `Send`: al-sem doesn't read the method set in the request, so a rule on `Post`
   doesn't see such a request (ENG-1292).
-- `alsem digest` and `alsem explain` left such a farther call out too when its URL was another one. They list it
-  now if it stands in your own code, so the number of HTTP places in `explain` and of effects in `digest` can go up. A
-  farther call with the same method and another URL is listed when it is certain and the nearer one only possible;
-  otherwise it can still be missing there.
+- **`alsem digest` and `alsem explain` could leave out an HTTP call without a word** (ENG-1331): when a routine reached
+  two calls whose URLs come from different places in the code (two parameters, or two texts), often only one was listed,
+  and `explain` said "HTTP at 1 place". They now list each HTTP call in your own code that the routine reaches, and each
+  place where it enters another app that can make one. So the number of HTTP places in `explain` and of effects in
+  `digest` can go up.
+  - It can also go down: a call that never runs with the values this routine passes (`Notify(Url, false)`) no longer
+    counts when the routine makes another HTTP call. `digest --detail` can still list it, as `literal-dead`. A way into
+    another app no longer counts either when no HTTP call there runs with the values passed to it.
+  - The same goes for a call behind a value that an event could change (`Go := false; OnBeforeNotify(Go); if Go then ...`)
+    when no loaded app changes it. As everywhere in al-sem, this speaks of the loaded apps only: an app that isn't loaded
+    could still make the call run. For a call in your own code, `explain` and `digest` name the call, the event and the
+    value under "literal arguments rule out" (at most 5 calls without `--detail`).
+  - `explain`, `digest` and `query effects` also name the HTTP calls that only a configured workflow makes, under "places
+    only a configured workflow runs". Of those in another app, and of those al-sem can't decide, they give the number.
+  - Still not listed one by one: calls more than 64 calls away from the routine (`explain` then says "at least"), and
+    calls in your own code that only an event of another app leads to: there you see the place where that app is entered.
+  - The way that `alsem fingerprint` shows for an HTTP call no longer ends at a call with another method.
+  - This holds for HTTP only. Of two background tasks, uses of isolated storage, telemetry messages, files or
+    hyperlinks, one can still be missing in the same way (ENG-1332).
 - `alsem analyze` with the detector `d47-io-unsafe-txn` (off by default) can report more: it now sees a `Post` before a
-  `Commit()` that a nearer `Get` hid.
+  `Commit()` that a nearer `Get` hid. Since ENG-1331 it also sees one that a nearer `Post` with another URL hid. It
+  doesn't check whether the values passed let the call run, so such a finding can be about a call that never runs.
 - The file that `alsem fingerprint` writes can hold more inherited HTTP entries for a routine: one per method, and per how
   much of the URL is known. The ids and hashes of your routines don't change by it, and `alsem diff` reports nothing for
   such an added entry, so a file you kept can still be compared. `alsem diff` only compares whether a
