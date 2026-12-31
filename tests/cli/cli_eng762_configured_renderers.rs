@@ -1440,6 +1440,54 @@ fn places_only_an_arm_runs_are_named_or_counted_beside_the_codes_own() {
     assert!(!human(&ws, &["explain"], "Work").contains("configured workflow"));
 }
 
+/// ENG-1331: an HTTP call only the arm makes (`Send`) is named without `--detail` too, also when code
+/// makes another one (`Lib.Fetch`). When code makes none (`ArmRoot`), the arm's two are both named.
+/// A call that code doesn't run as long as no other app changes a value (`SendIf`), but the arm does:
+/// the text denies it for code only. DISCRIMINATION: with `list` alone in `place_lines`'s `named`, no
+/// line starts with "HTTP:".
+#[test]
+fn an_http_call_only_an_arm_makes_is_named_beside_the_codes_own() {
+    let (_t, ws) = two_places("        Deep.SendIf(true);\n");
+    let al = std::path::Path::new(&ws).join("src/Workflow.al");
+    let mut text = std::fs::read_to_string(&al).unwrap();
+    for (from, more) in [
+        (
+            "        LibLog: Record \"WF Lib Log\";\n",
+            "        Lib: Codeunit \"WF Lib\";\n",
+        ),
+        (
+            "        Deep.Guarded(false);\n",
+            "        Lib.Fetch();\n        Deep.MaybeSend();\n",
+        ),
+        (
+            "codeunit 52909 \"WF Deep\"\n{\n",
+            "    procedure MaybeSend()\n    var\n        Go: Boolean;\n    begin\n        Go := false;\n        OnMaybeSend(Go);\n        SendIf(Go);\n    end;\n\n    procedure SendIf(Go: Boolean)\n    var\n        Client: HttpClient;\n        Response: HttpResponseMessage;\n    begin\n        if Go then\n            Client.Put('https://example.org', Response.Content, Response);\n    end;\n\n    [IntegrationEvent(false, false)]\n    local procedure OnMaybeSend(var Go: Boolean)\n    begin\n    end;\n\n",
+        ),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replacen(from, &format!("{from}{more}"), 1);
+    }
+    std::fs::write(&al, text).unwrap();
+    let (get, put) = (lines_of(&ws, "Client.Get("), lines_of(&ws, "Client.Put("));
+    assert_eq!((get.len(), put.len()), (1, 1));
+    let names = |l: &str, n: usize| {
+        l.split(|c: char| !c.is_ascii_digit())
+            .any(|d| d == n.to_string())
+    };
+    for cmd in ["explain", "digest"] {
+        let t = human(&ws, &[cmd], "TwoPlaces");
+        assert!(t.contains("HTTP at 1 place"), "code's own: {t}");
+        let l = line(&t, "HTTP:");
+        assert!(names(&l, get[0]) && !names(&l, put[0]), "{cmd}: {l}");
+        assert!(l.ends_with("1 more possible (not decided)"), "{cmd}: {l}");
+        let l = line(&t, "code doesn't run an HTTP call at");
+        assert!(names(&l, put[0]), "{cmd}: {l}");
+        let t = human(&ws, &[cmd], "ArmRoot");
+        let l = line(&t, "HTTP:");
+        assert!(names(&l, get[0]) && names(&l, put[0]), "{cmd}: {l}");
+    }
+}
+
 /// "No route runs it" is said of an operation the literal arguments rule out only when no arm
 /// runs it either.
 #[test]

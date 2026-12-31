@@ -3284,6 +3284,15 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                             .map(|(_, v)| v.as_str())
                     });
                     let ops = vec![(String::new(), reach.terminal_ops((ty, marker)))];
+                    // ENG-1331: the other app has such a call, but none runs with what goes in
+                    // here. Only a completed search says so, as for its table writes below.
+                    if ty == "HTTP"
+                        && let Some(ops) = &ops[0].1
+                        && reach.resource_status(entries, ops, suffixes, &never)
+                            == ResourceStatus::Disproved
+                    {
+                        e.literal_unreachable = true;
+                    }
                     e.group_terminal_path = group_paths
                         .paths(reach, tree, entries, e, &ops, suffixes, &never)
                         .pop()
