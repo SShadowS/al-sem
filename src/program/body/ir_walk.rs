@@ -5532,16 +5532,47 @@ pub(crate) fn globals_behind<'a>(
     globals: &'a [al_syntax::ir::VarDecl],
     name: &str,
 ) -> &'a [al_syntax::ir::VarDecl] {
+    match local_in_some_builds(ir, routine, name) {
+        true => globals,
+        false => &[],
+    }
+}
+
+/// Whether some build has no local `name` of `routine` though another has one.
+fn local_in_some_builds(ir: &al_syntax::ir::Ir, routine: &RoutineDecl, name: &str) -> bool {
     let own = || {
         let locals = routine.locals.iter();
         locals.filter(|v| v.name.eq_fold_identifier(name))
     };
     let starts: Vec<usize> = own().map(|v| v.origin.byte().start).collect();
-    let in_every_build = own().all(|v| {
+    own().any(|v| {
         ir.var_wrappers_from(&v.origin, &routine.origin)
-            .all(|w| w.covered_by(&starts))
-    });
-    if in_every_build { &[] } else { globals }
+            .any(|w| !w.covered_by(&starts))
+    })
+}
+
+/// ENG-1307: whether `Rec` or `xRec` is a variable of `routine`'s own in one build and the record of its object `o`
+/// in another. Of a header that varies one arm is read, so a parameter or return value of the name counts.
+pub(crate) fn own_record_varies(
+    ir: &al_syntax::ir::Ir,
+    o: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+) -> bool {
+    let one_header = routine.body.is_none_or(|b| ir.signature_complete(b));
+    let varies = |name: &str| {
+        let params = routine.params.iter().map(|p| p.name.as_str());
+        !one_header && (params.chain(routine.return_name())).any(|n| n.eq_fold_identifier(name))
+            || local_in_some_builds(ir, routine, name)
+    };
+    let at = routine.origin.byte().start;
+    let has_record = matches!(
+        o.kind,
+        ObjectKind::Table
+            | ObjectKind::TableExtension
+            | ObjectKind::Page
+            | ObjectKind::PageExtension
+    ) || o.request_pages.iter().any(|p| p.byte().contains(&at));
+    has_record && (varies("rec") || varies("xrec"))
 }
 
 /// ENG-800: whether every variable `routine` sees is listed. A nested `#if` hides a declaration, which

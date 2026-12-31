@@ -321,6 +321,12 @@ CHANGELOG "B2 per-arm ids").
     of another app's object, and a base written as a number, aren't found on their base at all
     (ENG-1223). A variable or an enum value that names one of two objects of a name is not read by
     namespace yet (ENG-158).
+  - A procedure of a table, a page or an extension of one, or a trigger on a request page, that declares
+    `Rec` or `xRec` in some builds only: the declared one is read in every build. The routine carries
+    `own-record-varies-by-build` (`NamesVary`), so `prove` rules nothing out through it, and the record
+    counts as undecided where it is handed on (ENG-1307). `policy check` (ENG-1270) and `tests` don't
+    read that reason, and in the procedure itself detectors read the declared record. What is left:
+    ENG-1317.
   - Site guards list no `#if` arm as a guard.
 - *Imprecise but safe.*
   - A `case` arm or two-arm `if` arm that always raises still makes the code after it

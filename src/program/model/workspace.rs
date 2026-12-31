@@ -1381,8 +1381,8 @@ pub struct ModelRoutine {
     /// ([`DeclaringObjects::of`](super::declaring::DeclaringObjects::of) reads it).
     pub object_copy: u32,
     /// ENG-1186: why what the names in this routine mean depends on the build, whatever its calls
-    /// resolve to: no answer about it is a `no`. Set by `program_calls::attach_program_calls`;
-    /// `None` before.
+    /// resolve to: no answer about it is a `no`. `program_calls::attach_program_calls` sets the reasons
+    /// that are about the object's base; before, only [`NamesVary::OwnRecord`] is there.
     pub names_vary: Option<NamesVary>,
     /// The local RecordRefs whose every binding is provable
     /// ([`crate::program::recordref_table::local_recordref_bindings_all`]):
@@ -1534,10 +1534,13 @@ pub enum NamesVary {
     /// be a procedure or variable of any of them
     /// ([`crate::program::node_extract::ObjectNode::base_name_is_shared`]).
     BaseName,
+    /// ENG-1307: `Rec` or `xRec` is a variable of the routine's own in one build and its object's record
+    /// in another ([`crate::program::body::ir_walk::own_record_varies`]).
+    OwnRecord,
 }
 
 impl NamesVary {
-    pub const ALL: [Self; 2] = [Self::Base, Self::BaseName];
+    pub const ALL: [Self; 3] = [Self::Base, Self::BaseName, Self::OwnRecord];
 
     /// The uncertainty kind, which is also the coverage reason.
     #[must_use]
@@ -1545,6 +1548,7 @@ impl NamesVary {
         match self {
             Self::Base => "base-varies-by-build",
             Self::BaseName => "base-name-ambiguous",
+            Self::OwnRecord => "own-record-varies-by-build",
         }
     }
 
@@ -1557,6 +1561,7 @@ impl NamesVary {
             Self::BaseName => {
                 "the name of the object this extension extends doesn't say which one it is"
             }
+            Self::OwnRecord => "which record `Rec` or `xRec` is depends on the build",
         }
     }
 
@@ -1582,6 +1587,7 @@ impl NamesVary {
         match self {
             Self::Base => "another build may run other procedures",
             Self::BaseName => "other procedures may run",
+            Self::OwnRecord => "another build may run other code",
         }
     }
 
@@ -1617,6 +1623,15 @@ impl NamesVary {
 }
 
 impl ModelRoutine {
+    /// ENG-1307: whether the record this routine hands on as `name` may be another one in another build: its own `Rec`
+    /// or `xRec`. Asked for each [`NamesVary`], because a routine keeps one and a base's comes before `OwnRecord`.
+    #[must_use]
+    pub fn record_varies(&self, name: Option<&str>) -> bool {
+        let name = name.map(crate::program::body::node_util::strip_quotes);
+        self.names_vary.is_some()
+            && name.is_some_and(|n| n.eq_fold_identifier("rec") || n.eq_fold_identifier("xrec"))
+    }
+
     /// The access this row's own text gives it: what a rule or a message about the declaration
     /// speaks of. Never proof of who calls the routine.
     #[must_use]
@@ -3600,7 +3615,12 @@ fn project_ir(
                 )
                 .map(|at| source[..at].matches('\n').count() as u32 + 1),
                 object_copy,
-                names_vary: None,
+                names_vary: crate::program::body::ir_walk::own_record_varies(
+                    &ir_file.ir,
+                    o,
+                    ir_routine,
+                )
+                .then_some(NamesVary::OwnRecord),
                 recordref_bindings: crate::program::recordref_table::local_recordref_bindings_all(
                     ir_file, ir_routine,
                 ),

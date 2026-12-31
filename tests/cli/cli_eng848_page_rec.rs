@@ -133,6 +133,159 @@ fn the_other_commands_leave_out_the_temporary_copy_too() {
     }
 }
 
+/// ENG-1306: `Fill()` without `Rec.` runs the table's procedure on the page's own record.
+#[test]
+fn a_bare_call_of_a_table_procedure_writes_only_the_temporary_copy() {
+    check(
+        "bare",
+        &[
+            ("Page Pail Work::Bare", "Pail", "no"),
+            ("Page Pail Work::NoParens", "Pail", "no"),
+            ("Page Pail Work::InCondition", "Pail", "no"),
+            ("Page Pail Work::FromExtension", "Pail", "no"),
+            ("PageExtension Pail Work More::BareToo", "Pail", "no"),
+            // The procedure's own stored `Rec` or `xRec` isn't the record that the bare call runs on.
+            ("Page Pail Work::OwnRec", "Pail", "no"),
+            ("Page Pail Work::OwnBefore", "Pail", "no"),
+        ],
+    );
+}
+
+#[test]
+fn a_bare_call_that_may_write_a_stored_record_still_counts() {
+    check(
+        "bare",
+        &[
+            ("Page Pail Work::ByCopy", "Pail", "yes"),
+            ("Page Pail Work::Other", "Pail", "yes"),
+            ("Page Pail Work::UnderWith", "Pail", "unknown"),
+            // The table's procedure in one build, the page's own in the other, which writes a stored record.
+            ("Page Pail Work::ByBuild", "Pail", "unknown"),
+            // One call that names `Filled` in one build and `FilledOther`, which writes a stored record, in the other.
+            ("Page Pail Work::OneCallByBuild", "Pail", "unknown"),
+            // The table's is `local`, so the page's own runs.
+            ("Page Pail Work::PagesOwn", "Pail", "yes"),
+            // The page is stored, or stored in one of the builds.
+            ("Page Pail List::Bare", "Pail", "yes"),
+            ("Page Pail Either::Bare", "Pail", "yes"),
+            // The page has another name in each build, so which page this is on isn't known.
+            ("PageExtension Pail Once More::BareToo", "Pail", "unknown"),
+            // Right is `no`, and ENG-1317 mends it: the bare call runs on the page's record whatever the procedure
+            // declares. But al-sem doesn't list this procedure's `Rec`, and then trusts no state of the page's.
+            ("Page Pail Direct::Hidden", "Pail", "yes"),
+        ],
+    );
+}
+
+/// On a temporary page, a bare call that is no procedure of the table: `Insert()` writes the temporary record,
+/// `Commit()` still commits.
+#[test]
+fn the_other_bare_calls_of_a_temporary_page_keep_their_answers() {
+    check(
+        "bare",
+        &[
+            ("Page Pail Direct::Straight", "Pail", "no"),
+            ("Page Pail Direct::Commits", "Pail", "no"),
+        ],
+    );
+    let answer = |routine: &str, more: &[&str]| {
+        let args = [&[routine][..], more].concat();
+        let v = alsem(&["prove"], &program("bare"), &args);
+        v["payload"]["result"]["answer"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(answer("Page Pail Direct::Commits", &["may-commit"]), "yes");
+    // Code that runs after a procedure with a bare `Message()`. Where only the text of that body is known, any
+    // of its calls may be on a temporary record, and such a body may hide a write.
+    let after = ["AfterWhole", "AfterSplit"].map(|r| {
+        answer(
+            &format!("Codeunit Pail Look::{r}"),
+            &["callers-have-pending-writes", "--no-dependents"],
+        )
+    });
+    assert_eq!(after, ["no", "unknown"]);
+}
+
+/// The app's `NoImplicitWith`: a bare call runs the page's own procedure, which writes a stored record.
+#[test]
+fn without_the_implicit_with_a_bare_call_runs_the_pages_own() {
+    check(
+        "bare-own",
+        &[
+            ("Page Pot Work::Bare", "Pot", "yes"),
+            ("Page Pot Work::Dotted", "Pot", "no"),
+        ],
+    );
+}
+
+/// `Many` runs the same loop on the temporary page.
+#[test]
+fn d1_reports_the_bare_loop_only_on_the_stored_page() {
+    assert_eq!(d1_loops("bare"), ["ManyStored"]);
+}
+
+/// No two loops share a table procedure, so none hides behind another's finding, but `Both` and `BothStored`, `Handed` and
+/// `HandedOver`. No finding for `Only`, `Guarded`, `BesideOwn` (the bare call runs on the page's record, not on the
+/// procedure's own `Rec`), nor for the temporary data item. `LoopEither`: temporary in one build only.
+#[test]
+fn d1_leaves_out_a_bare_loop_only_where_every_record_is_temporary() {
+    let v = alsem(
+        &["analyze"],
+        &program("loops"),
+        &["--detector", "d1-db-op-in-loop"],
+    );
+    let mut got: Vec<(&str, &str)> = (v["payload"]["findings"].as_array().unwrap().iter())
+        .map(|f| {
+            let at = f["primaryLocation"]["routineName"].as_str().unwrap();
+            (at, f["severity"].as_str().unwrap())
+        })
+        .collect();
+    got.sort_unstable();
+    let want = [
+        ("BothStored", "medium"),
+        ("HandedOver", "medium"),
+        ("LoopEither", "medium"),
+        ("LoopStored", "medium"),
+        ("OnOwn", "medium"),
+        ("StoredOnly", "medium"),
+        ("UnderWith", "medium"),
+    ];
+    assert_eq!(got, want);
+}
+
+/// The same program with and without `Rec.`: code after the call, and code that the table's procedure calls itself.
+/// `InsideStored`: a bare call on a stored page. `Jug Look`: the record goes on into a `temporary` parameter; a stored
+/// page calls `InBoth`'s too.
+#[test]
+fn the_callers_question_takes_a_bare_call_as_one_on_rec() {
+    let asked = [
+        ("Tub Look::AfterBare", "unknown"),
+        ("Tub Look::AfterDotted", "unknown"),
+        ("Tub Look::InsideBare", "unknown"),
+        ("Tub Look::InsideDotted", "unknown"),
+        ("Tub Look::InsideStored", "yes"),
+        ("Jug Look::InBare", "no"),
+        ("Jug Look::InDotted", "no"),
+        ("Jug Look::InBoth", "yes"),
+    ];
+    let answers = asked.map(|(r, _)| {
+        let v = alsem(
+            &["prove"],
+            &program("loops"),
+            &[
+                &format!("Codeunit {r}"),
+                "callers-have-pending-writes",
+                "--no-dependents",
+            ],
+        );
+        let answer = v["payload"]["result"]["answer"].as_str().unwrap();
+        (r, answer.to_string())
+    });
+    assert_eq!(answers, asked.map(|(r, a)| (r, a.to_string())));
+}
+
 /// The subscriber leaves for a temporary record, but in one build only with a second condition.
 #[test]
 fn a_subscriber_whose_guard_depends_on_the_build_still_writes() {

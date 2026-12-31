@@ -163,7 +163,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 50 (ENG-1323): the error that a configured workflow's `Commit()` is under `CommitBehavior::Error`
 /// stands beside a commit of the code, and `Ignore` alone is none, so a routine may gain or lose the
 /// key `ERROR_IMPLICIT||configured`.
-pub const SUMMARY_SCHEMA: u32 = 50;
+/// 51 (ENG-1306): as 46, for a call without `Rec.`, so a routine's effects may shrink.
+/// 52 (ENG-1307): a routine whose `Rec` or `xRec` is another record in another build has partial coverage.
+pub const SUMMARY_SCHEMA: u32 = 52;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
