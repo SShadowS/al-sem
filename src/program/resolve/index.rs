@@ -1748,10 +1748,12 @@ impl ResolveIndex {
             return Extends::NotKnown;
         };
         if let Some(extends) = from_obj.extends_target.as_deref() {
-            // Digits are always the number: alc 18.0.41 refuses `extends "50107"` (AL0806).
+            // Digits are the number: alc 18.0.41 refuses `extends "50107"` (AL0806). It takes
+            // `extends Mill."50107"`, where they are a name (ENG-1343).
+            let named = (from_obj.namespaces.as_ref()).is_some_and(|n| n.extends.is_some());
             let base = match extends.parse() {
-                Ok(number) => ObjectRef::Id(number),
-                Err(_) => ObjectRef::Name {
+                Ok(number) if !named => ObjectRef::Id(number),
+                _ => ObjectRef::Name {
                     raw: extends.to_string(),
                     normalized_lc: extends.fold_identifier(),
                     namespace: None,

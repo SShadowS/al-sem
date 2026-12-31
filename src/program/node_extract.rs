@@ -494,6 +494,11 @@ pub fn norm_guid(g: &str) -> String {
         .collect()
 }
 
+/// Whether a base's text is digits: an object's number, or a name where a namespace stands before it.
+pub(crate) fn is_a_number(base: &str) -> bool {
+    base.parse::<i64>().is_ok()
+}
+
 /// ENG-1201: what `build::mark_shared_bases` asks of an [`ObjectNode`] to tell whether a name means
 /// one object.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -555,7 +560,8 @@ pub struct ObjectNode {
     /// ENG-1186: the bases of an object whose `#if` copies extend different ones, each in some
     /// builds only (`build::dedup_objects`); empty for every other object. No certain answer
     /// may rest on one of them. ENG-1201: also the base's name when it doesn't say one object
-    /// ([`Self::base_name_is_shared`]).
+    /// ([`Self::base_name_is_shared`]). ENG-1343: also digits that one header's `#if` arms write as a
+    /// number and as a name.
     pub extends_some_builds: Vec<SharedStr>,
     /// ENG-1201: `None` for an object in the global namespace of which there is nothing else to say.
     pub namespaces: Option<Box<ObjectNamespaces>>,
@@ -1622,12 +1628,16 @@ pub fn extract_nodes(
 
         let (closed_enum, enum_impls) = enum_closure(obj, parse_incomplete);
         let mut seen_protected = std::collections::HashSet::new();
+        // ENG-1343: digits are a number in the `#if` arm without a namespace and a name in the other.
+        let base = obj.extends_target.as_deref().map(SharedStr::from);
+        let two_bases =
+            obj.extends_namespace_in_some_builds && base.as_deref().is_some_and(is_a_number);
         objects.push(ObjectNode {
             id: obj_id.clone(),
             name: obj.name.as_str().into(),
             declared_id: obj.id,
-            extends_target: obj.extends_target.as_deref().map(SharedStr::from),
-            extends_some_builds: vec![],
+            extends_target: base.clone().filter(|_| !two_bases),
+            extends_some_builds: base.filter(|_| two_bases).into_iter().collect(),
             namespaces: ObjectNamespaces::of(obj).map(Box::new),
             implements: qualified_refs(&obj.implements, &obj.implements_qualifiers),
             // An interface whose own node holds a parse error lowers with no
