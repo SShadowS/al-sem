@@ -1385,6 +1385,7 @@ fn w2_0c_prove_pass_drops_a_disproved_resource_from_the_refined_list() {
     let mut entries = vec![DigestEntryResult {
         routine_id: root.clone(),
         effects,
+        ruled_out: Vec::new(),
         partial_site_types: Vec::new(),
         literal_dead_sites: Vec::new(),
         literal_narrowed_sites: Vec::new(),
@@ -1531,6 +1532,7 @@ fn an_own_row_whose_listed_paths_cannot_run_gets_a_searched_witness() {
     let mut entries = vec![DigestEntryResult {
         routine_id: root.clone(),
         effects,
+        ruled_out: Vec::new(),
         partial_site_types: Vec::new(),
         literal_dead_sites: Vec::new(),
         literal_narrowed_sites: Vec::new(),
@@ -1693,6 +1695,7 @@ fn cdo_crossing_census() {
         let mut entries = vec![DigestEntryResult {
             routine_id: root.clone(),
             effects: effects_of(&tree, model, root),
+            ruled_out: Vec::new(),
             partial_site_types: Vec::new(),
             literal_dead_sites: Vec::new(),
             literal_narrowed_sites: Vec::new(),

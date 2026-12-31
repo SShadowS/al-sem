@@ -3143,6 +3143,7 @@ fn caught_sites(
                 crate::engine::l5::digest::DigestEffectResult::at_site(ty, *resource, site)
             })
             .collect(),
+        ruled_out: Vec::new(),
         partial_site_types: Vec::new(),
         literal_dead_sites: Vec::new(),
         literal_narrowed_sites: Vec::new(),
@@ -3195,6 +3196,9 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
             .as_ref()
             .filter(|_| crosses_configured(tree, &entry.routine_id));
         let (reach, suffixes) = code.map_or((uncut, uncut_suffixes), |c| (&c.reach, &c.suffixes));
+        // ENG-1303: judged beside the root's own rows, behind them.
+        let own_rows = entry.effects.len();
+        entry.effects.append(&mut entry.ruled_out);
         // The root's guarded search, built once per root on first need
         // (`None` inside: it hit its cap).
         let mut root_tree = None;
@@ -3430,6 +3434,8 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         for (i, resources) in dead_resources {
             entry.effects[i].dead_group_resources = resources;
         }
+        // The last use of a row's index.
+        entry.keep_judged(own_rows);
         // W2-0c step 2 (design §3.3.1): and those this group's own crossing
         // does not reach. Only a completed search disproves; anything not
         // established keeps the resource. The raw list stays whole.

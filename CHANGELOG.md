@@ -358,6 +358,20 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Fixed (ENG-1344, ENG-1044: the editor kept an old call after an edit in another file)
+
+- After certain edits in one file, the call hierarchy in the editor kept showing the old calls in other files, until a
+  larger edit or a restart. Among these edits are: a table's `ObsoleteState` or `Access`, a table's lookup page, the type of
+  a protected variable, a new query column, a field's `Access`, and some edits of a field's `OnValidate`, such as a new
+  `Modify()`. For example, `ObsoleteState = Removed` on a table makes its name mean the table of that name in another
+  app, and calls in other files still pointed at the removed one. The server now checks the calls in all files again
+  after each of these edits.
+- A procedure that other objects can call gets no "never called" hint while any object in the workspace can't be read
+  because `#if` divides its header. After an edit that removed the only object of such a file, the hint stayed away in
+  other files. It comes back at once now.
+- The old calls after an edit of a table's `ObsoleteState` or lookup page, or of a protected variable, are in 3.1.0 too.
+  The missing hint is not: 3.1.0 gives it. `alsem` and its context server are not affected.
+
 ### Fixed (ENG-1323: a wrong `no` for the error of a configured workflow's commit)
 
 - A `Commit()` that runs under `[CommitBehavior(CommitBehavior::Error)]` raises an error. Where only a configured workflow
@@ -994,10 +1008,9 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
     4.6.0, 3.9.0 or 2.8.0), the file of `alsem fingerprint` `extra.possible: true`, and `d47-io-unsafe-txn` and
     `d51-retry-side-effect-duplication` say "a possible HTTP Post". The text of `alsem digest`, `alsem explain` and
     `alsem impact` don't show it, nor does `d48`.
-- Known limits: the mark is only about the procedure that makes the call. al-sem doesn't look at the conditions in its
-  callers yet, nor at the method they pass (ENG-1303). A routine that calls `Pass(Url, Verb::Get)` is reported for every
-  method in `Pass`, as "may send". With `if Kind = 1 then Hand()`, or an arm of a `case` that calls `Hand`, the one call
-  in `Hand` counts as certain for the caller too.
+- Known limits: the mark is only about the procedure that makes the call and the method that its callers pass (ENG-1303,
+  below), not about the conditions in those callers. With `if Kind = 1 then Hand()`, or an arm of a `case` that calls
+  `Hand`, the one call in `Hand` counts as certain for the caller too (ENG-1342).
 - For `Client.Send` the reported method is `Send`: al-sem doesn't read the method set in the request, so a rule on `Post`
   doesn't see such a request (ENG-1292).
 - **`alsem digest` and `alsem explain` could leave out an HTTP call without a word** (ENG-1331): when a routine reached
@@ -1026,6 +1039,37 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
   much of the URL is known. The ids and hashes of your routines don't change by it, and `alsem diff` reports nothing for
   such an added entry, so a file you kept can still be compared. `alsem diff` only compares whether a
   routine sends HTTP at all: it reports neither a changed method, nor a changed URL, nor a changed "possible" mark.
+
+### Fixed (ENG-1303: a caller was reported for every HTTP method that a shared procedure can send)
+
+- When a shared procedure chooses the method by a parameter (`case Verb of Verb::Get: ...; Verb::Post: ...`), al-sem now
+  reads what each caller passes. A routine that calls `Pass(Url, Verb::Get)` surely sends `Get`, and a rule of
+  `alsem policy check` on `Post` no longer reports it. A caller that hands on its own parameter is judged by what its
+  callers pass in turn.
+- **A report goes away only when the value proves it.** Whatever al-sem can't read keeps the report as "possible", such as
+  a value that isn't written out at the call, a parameter that is changed or handed on by `var`, or a procedure that an
+  `#if` makes different in another build (two declarations, or an `#if` inside a statement). The procedure that takes the
+  method as a parameter keeps its own "possible" reports, whatever its loaded callers pass: an app that isn't loaded may
+  pass anything. A report on another routine can go when every call that it reaches passes a fixed value. An app that
+  isn't loaded and may listen to an event on the way isn't counted, as in every report of `alsem policy check`.
+- `alsem digest`, the file of `alsem fingerprint` and `d47-io-unsafe-txn` follow the same rule. The path that `alsem
+  digest` shows for such a call is one that passes the value. `d48-io-in-loop` only leaves out a called routine that sends
+  nothing at all: a call of the procedure that chooses is still reported there, whatever value it passes.
+- For the method that is sent, `Mode::Lift` has no known value where a variable `Mode` is another option or enum in
+  another build, or isn't there at all, so that the name means something else, or where an `#if` stands in the list of
+  the option's members. A named return value `Mode` is read by its own type, in `alsem prove` too; al-sem took a global
+  variable of that name.
+- Where two loaded enums have the same name, in two namespaces, their values choose no method for certain.
+- `alsem digest --detail` lists a call that the value rules out as `literal-dead`, and `alsem explain` counts it under
+  "literal arguments rule out". Not every such call is named yet: some, above all calls that a fixed `true` or `false`
+  rules out, are left out without a note for now (ENG-1340). A `Commit()` after a call that the chosen method
+  rules out no longer gets the label `EXTERNAL_IO_BEFORE_COMMIT` from it.
+- Known limit: a method that is handed on as a text and put in lower or upper case before it is compared isn't followed.
+  Its callers are still reported for every method there, as "possible" (ENG-1341).
+- Known limit: where the value rules out every web call behind a call into another app, and nothing else is listed for
+  that call, `alsem explain` and `alsem digest` may count the calls into other apps with "at least". Where another call
+  into an app stays, they and `alsem query effects` may also say "none observed" for the writes behind such calls where
+  they said "no" before (ENG-1340).
 
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
@@ -3315,8 +3359,6 @@ ends, and shows what both clients printed.
 - The same holds on a page, on a page extension and in the `OnRun` of a codeunit with `TableNo`
   (ENG-197, its call half): a field of the source table takes the name before the object's own
   procedure, also a field named `GuiAllowed`. `query touches --field` still misses such a read.
-- In the editor, the call hierarchy may keep the old call after an edit that only changes a field's
-  `Access`, until the next rebuild (ENG-1044). `alsem` is not affected.
 - When the record's table is not loaded and the object itself, the page it extends or another
   extension of that page declares a procedure of the name, the read is now `unknown`. It was
   dropped, which could give a wrong `no`.

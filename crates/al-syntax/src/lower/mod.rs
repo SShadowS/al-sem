@@ -3435,6 +3435,15 @@ fn record_var_wrapper(node: RawNode) {
     });
 }
 
+/// Whether `node` is a whole `var` section or an arm's go-on of one, or an `#if` around either. (An
+/// `#if` that also cuts a brace stands in a layout, a dataset or a field list, where neither can.)
+fn holds_globals(node: RawNode) -> bool {
+    matches!(
+        node.kind(),
+        RawKind::VarSection | RawKind::PreprocSplitVarSectionTail
+    ) || is_preproc_wrapper(node) && node.named_children().any(holds_globals)
+}
+
 fn collect_globals(node: RawNode, source: &str, out: &mut Vec<VarDecl>) {
     match node.kind() {
         RawKind::VarSection => extract_var_section(node, source, out),
@@ -3442,11 +3451,15 @@ fn collect_globals(node: RawNode, source: &str, out: &mut Vec<VarDecl>) {
         // procedures (grammar 2026-10; AOAIDeploymentsImpl.Codeunit.al). The var
         // section ends inside the arm, so the node is the section's SIBLING; each
         // arm's continued declarations are a `variables` field (a `var_body`). Its
-        // procedures are ordinary children, found by `collect_routines`. A further
-        // `var` section in the arm is not read: its names would hide a procedure of
-        // the other arm's build.
+        // procedures are ordinary children, found by `collect_routines`. Further
+        // variables in the arm (a `var` section, or an `#if` that goes on with this
+        // one) are not read: their names would hide a procedure of the other arm's
+        // build. The list is then marked incomplete (ENG-1303).
         RawKind::PreprocSplitVarSectionTail => {
             record_var_wrapper(node);
+            if node.named_children().any(holds_globals) {
+                VARS_INCOMPLETE.with(|f| f.set(true));
+            }
             for body in node.children_by_field(FieldName::Variables) {
                 extract_var_body(body, source, out);
             }
@@ -10241,6 +10254,34 @@ codeunit 50115 T
         );
         let af = parse(src);
         assert_eq!(af.objects[0].protected_globals, ["A"]);
+    }
+
+    /// ENG-1303: a second `var` section in such an arm isn't read, nor an `#if` in it that goes on with
+    /// the first, at any depth, so no routine's list of globals is complete. Without them it is.
+    /// Red: `collect_globals` without the `holds_globals` test.
+    #[test]
+    fn unread_variables_in_an_arm_leave_the_globals_incomplete() {
+        // `P` in the arm, `R` behind it; `Q` stands in `more`.
+        let complete = |first: &str, other: &str| {
+            let src = format!(
+                "codeunit 50115 T\n{{\n    var\n        A: Integer;\n#if X\n        B: Integer;\n{first}\n    \
+                 procedure P()\n    begin\n    end;\n{other}\n#endif\n\n    procedure R()\n    begin\n    end;\n}}\n"
+            );
+            let af = parse(&src);
+            assert_eq!(af.parse_status, crate::ir::ParseStatus::Clean, "{src}");
+            let bodies = af.objects[0].routines.iter().map(|r| r.body.unwrap());
+            bodies
+                .map(|b| af.ir.globals_complete(b))
+                .collect::<Vec<_>>()
+        };
+        let more = "#if Y\n        D: Integer;\n\n    procedure Q()\n    begin\n    end;\n#endif";
+        assert_eq!(complete("", ""), [true; 2]);
+        assert_eq!(complete("    var\n        D: Integer;", ""), [false; 2]);
+        assert_eq!(complete(more, ""), [false; 3]);
+        assert_eq!(complete("", &format!("#else\n{more}")), [false; 3]);
+        // In a further `#if` of whole members.
+        let deeper = format!("#if Z\n    procedure S()\n    begin\n    end;\n{more}\n#endif");
+        assert_eq!(complete(&deeper, ""), [false; 4]);
     }
 
     /// ENG-1177: an `#if` that cuts a brace. What stands in its arm is in that arm's builds, what

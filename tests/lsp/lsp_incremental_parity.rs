@@ -613,6 +613,242 @@ fn signature_change_stays_equivalent() {
     assert_snapshots_equivalent(&new_snap, &fresh, "signature-change");
 }
 
+/// ENG-1344: a table's `ObsoleteState` and `Access` say which of two tables of a name another file's
+/// call or extension means. An edit of one of them alone, step by step and back again, each step from
+/// the state before it.
+#[test]
+fn an_edit_that_hides_a_table_stays_equivalent() {
+    const DEP: &str = r#""id":"13441344-0000-4000-8000-000000001345","name":"D","publisher":"t","version":"1.0.0.0""#;
+    let table = |number: u32, property: &str| {
+        format!(
+            "table {number} Crate\n{{\n    {property}\n    fields {{ field(1; K; Integer) {{ }} }}\n\
+             \x20   procedure Stamp() begin end;\n    protected procedure Mine() begin end;\n}}\n"
+        )
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |at: &str, text: &str| {
+        let at = dir.path().join(at);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    write("dep/app.json", &format!("{{{DEP},\"dependencies\":[]}}"));
+    write("dep/crate.al", &table(60107, ""));
+    write("ws/al-sem.dependencies.json", r#"{"sources":["../dep"]}"#);
+    write(
+        "ws/app.json",
+        &format!(
+            r#"{{"id":"13441344-0000-4000-8000-000000001344","name":"W","publisher":"t","version":"1.0.0.0","dependencies":[{{{DEP}}}]}}"#
+        ),
+    );
+    write("ws/Crate.al", &table(50107, ""));
+    write(
+        "ws/Use.al",
+        "codeunit 50140 Use\n{\n    procedure Go()\n    var\n        R: Record Crate;\n    begin\n        R.Stamp();\n    end;\n}\n",
+    );
+    write(
+        "ws/Added.al",
+        "tableextension 50110 Added extends Crate\n{\n    procedure Own()\n    begin\n        Mine();\n        Stamp();\n    end;\n}\n",
+    );
+    let ws = dir.path().join("ws");
+    let mut wrong = Vec::new();
+    let steps = [
+        "ObsoleteState = Pending;",
+        "ObsoleteState = PendingMove;",
+        "ObsoleteState = Moved;",
+        "ObsoleteState = Removed;",
+        "",
+        "ObsoleteState = Removed;",
+        "ObsoleteState = Pending;",
+        "Access = Internal;",
+        "",
+    ];
+    // The second server starts with the table removed: every call then has a certain target.
+    let (mut cur, parsed) = build_full_with_parsed(&ws);
+    let mut updater = Updater::new(ws.clone(), parsed);
+    for (i, property) in steps.into_iter().chain(steps).enumerate() {
+        if i == steps.len() {
+            write("ws/Crate.al", &table(50107, "ObsoleteState = Removed;"));
+            let (removed, parsed) = build_full_with_parsed(&ws);
+            cur = removed;
+            updater = Updater::new(ws.clone(), parsed);
+        }
+        write("ws/Crate.al", &table(50107, property));
+        let batch = [ChangeEvent::FileSaved(ws.join("Crate.al"))];
+        let (next, rung) = updater.apply_batch(&cur, &batch).expect("apply_batch");
+        let fresh = LspSnapshot::build_full(&ws, OnDuplicate::Label).expect("fresh build_full");
+        for file in ["Use.al", "Added.al"] {
+            let of = |s: &LspSnapshot| {
+                let edges = s.edges_by_file.iter().find(|(f, _)| f.ends_with(file));
+                canon_edges(edges.expect("the file's edges").1)
+            };
+            // Only a table that is gone leaves one table of the name, the other app's.
+            let gone = property.ends_with("Moved;") || property.ends_with("Removed;");
+            if of(&fresh).iter().any(|e| !e.2.is_empty()) != gone {
+                wrong.push(format!("{i} {property:?} {file}: a cold build"));
+            }
+            if of(&next) != of(&fresh) {
+                wrong.push(format!("{i} {property:?} {file} {rung:?}"));
+            }
+        }
+        cur = next;
+    }
+    assert!(wrong.is_empty(), "not as a cold build: {wrong:#?}");
+}
+
+/// ENG-1344, ENG-1044: an edit of one declaration that no other declaration shows changes what a call
+/// in another file runs. Each row: the declaring file before and after, the file with the call.
+#[test]
+fn an_edit_of_one_declared_fact_stays_equivalent() {
+    let used = |declared: &str, body: &str| {
+        format!(
+            "codeunit 50141 Use\n{{\n    procedure Go()\n    var\n        {declared};\n    begin\n        {body}\n    end;\n}}\n"
+        )
+    };
+    let query = |more: &str| {
+        format!(
+            "query 50142 Q {{ elements {{ dataitem(D; T) {{ column(Other; K) {{ }} {more} }} }} }}\n"
+        )
+    };
+    let base =
+        |ty: &str| format!("page 50145 P\n{{\n    protected var\n        X: Codeunit {ty};\n}}\n");
+    let validated = |body: &str| {
+        format!(
+            "table 50147 L\n{{\n    fields {{ field(1; K; Integer) {{ }} field(2; F; Integer) {{ trigger OnValidate() begin {body} end; }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n"
+        )
+    };
+    let rows = [
+        (
+            "a field's code",
+            validated(""),
+            validated("Modify();"),
+            "page 50149 S\n{\n    SourceTable = L;\n    layout { area(Content) { field(F; Rec.F) { trigger OnValidate() begin CurrPage.Update(true); end; } } }\n}\n\
+             codeunit 50150 Sub\n{\n    [EventSubscriber(ObjectType::Page, Page::S, 'OnModifyRecordEvent', '', false, false)]\n    local procedure H(var Rec: Record L; var xRec: Record L; var AllowModify: Boolean) begin end;\n}\n".to_string(),
+        ),
+        (
+            "query column",
+            query(""),
+            query("column(Open; K) { }"),
+            used("Q: Query Q", "if Q.Open then exit;"),
+        ),
+        (
+            "lookup page",
+            "table 50147 L\n{\n    LookupPageId = PA;\n    fields { field(1; K; Integer) { } }\n}\n".to_string(),
+            "table 50147 L\n{\n    LookupPageId = PB;\n    fields { field(1; K; Integer) { } }\n}\n".to_string(),
+            used("L: Record L", "Page.Run(0, L);"),
+        ),
+        (
+            "protected variable",
+            base("CA"),
+            base("CB"),
+            "pageextension 50148 PX extends P\n{\n    procedure Go()\n    begin\n        X.M();\n    end;\n}\n".to_string(),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, before, after, user) in &rows {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = dir.path();
+        let write = |at: &str, text: &str| std::fs::write(ws.join(at), text).unwrap();
+        write(
+            "app.json",
+            r#"{"id":"13441344-0000-4000-8000-000000001346","name":"W","publisher":"t","version":"1.0.0.0"}"#,
+        );
+        for (n, name) in [(50151, "CA"), (50152, "CB")] {
+            let text = format!("codeunit {n} {name}\n{{\n    procedure M() begin end;\n}}\n");
+            write(&format!("{name}.al"), &text);
+        }
+        for (n, name) in [(50153, "PA"), (50154, "PB")] {
+            let text = format!("page {n} {name}\n{{\n    trigger OnOpenPage() begin end;\n}}\n");
+            write(&format!("{name}.al"), &text);
+        }
+        write(
+            "T.al",
+            "table 50143 T\n{\n    fields { field(1; K; Integer) { } }\n}\n",
+        );
+        write("Declared.al", before);
+        write("Use.al", user);
+        let (cur, parsed) = build_full_with_parsed(ws);
+        write("Declared.al", after);
+        let batch = [ChangeEvent::FileSaved(ws.join("Declared.al"))];
+        let mut updater = Updater::new(ws.to_path_buf(), parsed);
+        let (next, _) = updater.apply_batch(&cur, &batch).expect("apply_batch");
+        let fresh = LspSnapshot::build_full(ws, OnDuplicate::Label).expect("fresh build_full");
+        let of = |s: &LspSnapshot| {
+            let edges = s.edges_by_file.iter().find(|(f, _)| f.ends_with("Use.al"));
+            canon_edges(edges.expect("the file's edges").1)
+        };
+        if of(&cur) == of(&fresh) {
+            wrong.push(format!("{what}: precondition: the edit moves no call"));
+        }
+        if of(&next) != of(&fresh) {
+            wrong.push(format!("{what}: keeps the old call"));
+        }
+    }
+    assert!(wrong.is_empty(), "not as a cold build: {wrong:?}");
+}
+
+/// ENG-1344: a bare `Flag` is the table's field where the codeunit sees it, else the codeunit's own
+/// procedure. The field's `Access` is edited alone, step by step, in the codeunit's app and in another
+/// (whose files are outside the workspace: each save there builds everything again).
+#[test]
+fn an_edit_of_a_fields_access_stays_equivalent() {
+    const DEP: &str = r#""id":"13441344-0000-4000-8000-000000001348","name":"D","publisher":"t","version":"1.0.0.0""#;
+    let mut wrong = Vec::new();
+    for (at, number) in [("ws/T.al", 50143), ("dep/T.al", 60143)] {
+        let table = |access: &str| {
+            format!(
+                "table {number} T\n{{\n    fields {{ field(1; K; Integer) {{ }} field(2; Flag; Boolean) {{ {access} }} }}\n}}\n"
+            )
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |at: &str, text: &str| {
+            let at = dir.path().join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        write("dep/app.json", &format!("{{{DEP},\"dependencies\":[]}}"));
+        write("ws/al-sem.dependencies.json", r#"{"sources":["../dep"]}"#);
+        write(
+            "ws/app.json",
+            &format!(
+                r#"{{"id":"13441344-0000-4000-8000-000000001347","name":"W","publisher":"t","version":"1.0.0.0","dependencies":[{{{DEP}}}]}}"#
+            ),
+        );
+        write(
+            "ws/Use.al",
+            "codeunit 50146 Run\n{\n    TableNo = T;\n\n    trigger OnRun()\n    begin\n        if Flag then exit;\n    end;\n\n    procedure Flag(): Boolean\n    begin\n    end;\n}\n",
+        );
+        write(at, &table("Access = Public;"));
+        let ws = dir.path().join("ws");
+        let (mut cur, parsed) = build_full_with_parsed(&ws);
+        let mut updater = Updater::new(ws.clone(), parsed);
+        for (i, access) in [
+            "Local", "Public", "Internal", "Local", "Internal", "Public", "Local",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write(at, &table(&format!("Access = {access};")));
+            let batch = [ChangeEvent::FileSaved(dir.path().join(at))];
+            let (next, rung) = updater.apply_batch(&cur, &batch).expect("apply_batch");
+            let fresh = LspSnapshot::build_full(&ws, OnDuplicate::Label).expect("fresh build_full");
+            let of = |s: &LspSnapshot| {
+                let edges = s.edges_by_file.iter().find(|(f, _)| f.ends_with("Use.al"));
+                canon_edges(edges.expect("the file's edges").1)
+            };
+            // Hidden: the call of the own procedure. Seen: a field, no call.
+            let hidden = access == "Local" || (access == "Internal" && at.starts_with("dep"));
+            if of(&fresh).len() != usize::from(hidden) {
+                wrong.push(format!("{at} {i} {access}: a cold build"));
+            }
+            if of(&next) != of(&fresh) {
+                wrong.push(format!("{at} {i} {access} {rung:?}"));
+            }
+            cur = next;
+        }
+    }
+    assert!(wrong.is_empty(), "not as a cold build: {wrong:#?}");
+}
+
 // ---------------------------------------------------------------------------
 // Script 3: rename routine — rung 2, breaks the same 3 callers
 // ---------------------------------------------------------------------------

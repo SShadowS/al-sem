@@ -816,9 +816,21 @@ pub struct PlatformSites {
     opened: std::collections::BTreeSet<(String, String)>,
     /// ENG-1227: [`Self::opened_subscribers`], by operation.
     opened_events: std::collections::BTreeMap<String, Vec<String>>,
+    /// ENG-1303: [`Self::enum_is_shared`].
+    shared_enums: crate::fxhash::FxHashSet<Box<str>>,
 }
 
 impl PlatformSites {
+    pub(super) fn set_shared_enums(&mut self, names: crate::fxhash::FxHashSet<Box<str>>) {
+        self.shared_enums = names;
+    }
+
+    /// ENG-1303: whether `name` (folded, without its namespace) is the name of more than one loaded
+    /// enum, or of an enum and one of AL's own option types: the name alone doesn't say which.
+    pub fn enum_is_shared(&self, name: &str) -> bool {
+        self.shared_enums.contains(name)
+    }
+
     /// ENG-1227: with the handovers `opened` (caller, callee) that lost their certain target. One that
     /// another of `edges` makes for certain is left out.
     #[must_use]
@@ -910,6 +922,7 @@ impl PlatformSites {
             chosen_events,
             opened: Default::default(),
             opened_events: Default::default(),
+            shared_enums: Default::default(),
         }
     }
 

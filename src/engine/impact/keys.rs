@@ -165,7 +165,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// key `ERROR_IMPLICIT||configured`.
 /// 51 (ENG-1306): as 46, for a call without `Rec.`, so a routine's effects may shrink.
 /// 52 (ENG-1307): a routine whose `Rec` or `xRec` is another record in another build has partial coverage.
-pub const SUMMARY_SCHEMA: u32 = 52;
+/// 53 (ENG-1303): an HTTP call whose method a parameter chooses goes by the value that a caller
+/// passes, so a routine may lose the key `HTTP|` or an inherited HTTP fact.
+pub const SUMMARY_SCHEMA: u32 = 53;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

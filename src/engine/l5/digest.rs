@@ -269,6 +269,119 @@ impl FingerprintIndexes<'_> {
         self.boundary
             .is_some_and(|b| b.dependency_app.contains_key(routine))
     }
+
+    /// ENG-1303: for the HTTP call `site` whose method a parameter chooses: whether `root` sends with
+    /// it only possibly, or `None` when its value rules that out. `None` for any other fact.
+    fn sends(&self, root: &str, site: &Fact) -> Option<Option<bool>> {
+        if site.resource_kind() != "http" {
+            return None;
+        }
+        let sends = self.pd.sends.get(site.witness_callsite_id()?)?;
+        Some(sends.callers.get(root).map(|c| c.0))
+    }
+
+    /// ENG-1303: the shortest ways, at most `limit`, on which `root` sends with `site`, a call that
+    /// [`Self::sends`] knows. A shorter way may pass another value. None through a dependency, where
+    /// a path ends.
+    fn ways_to_send(&self, root: &str, site: &Fact, limit: usize) -> Vec<SendWay<'_>> {
+        let sends = site
+            .witness_callsite_id()
+            .and_then(|s| self.pd.sends.get(s));
+        let Some(sends) = sends else {
+            return Vec::new();
+        };
+        let Some((root, (_, starts))) = sends.callers.get_key_value(root) else {
+            return Vec::new();
+        };
+        let arrived = |ix: &StateIx| !sends.on[ix].iter().any(|s| s.nearer);
+        // The steps from a state, with their edges, that a path can show.
+        let steps = |from: &str, ix: StateIx| {
+            let edges = self.outgoing_edges.get(from);
+            (sends.on[&ix].iter())
+                .filter(|s| !self.is_dependency(&s.to))
+                .filter_map(|s| {
+                    let over = edges.into_iter().flatten().copied().find(|e| {
+                        edge_has_hop(e)
+                            && edge_to(e) == Some(&*s.to)
+                            && edge_callsite_id(e) == s.callsite.as_deref()
+                    });
+                    Some((&*s.to, s.state, over?))
+                })
+                .collect::<Vec<_>>()
+        };
+        // Each state in the first round that reaches it, up to the first round with one that arrives.
+        // Not by `nearer`, which counts the steps through dependencies too.
+        let mut rounds: Vec<Vec<(&str, StateIx)>> =
+            vec![starts.iter().map(|&ix| (&**root, ix)).collect()];
+        let mut seen: std::collections::HashSet<StateIx> = starts.iter().copied().collect();
+        loop {
+            let last = &rounds[rounds.len() - 1];
+            if last.iter().any(|(_, ix)| arrived(ix)) {
+                break;
+            }
+            let next: Vec<_> = (last.iter())
+                .flat_map(|&(from, ix)| steps(from, ix))
+                .filter(|&(_, state, _)| seen.insert(state))
+                .map(|(to, state, _)| (to, state))
+                .collect();
+            if next.is_empty() || rounds.len() > MAX_DEPTH {
+                return Vec::new();
+            }
+            rounds.push(next);
+        }
+        // Back from there: only the states on a shortest way, so that no other one uses up `limit`.
+        let mut ahead: std::collections::HashSet<StateIx> = std::collections::HashSet::new();
+        for (n, round) in rounds.iter_mut().rev().enumerate() {
+            round.retain(|&(from, ix)| match n {
+                0 => arrived(&ix),
+                _ => steps(from, ix).iter().any(|s| ahead.contains(&s.1)),
+            });
+            ahead = round.iter().map(|r| r.1).collect();
+        }
+        let mut ways: Vec<(&str, StateIx, SendWay<'_>)> = (rounds[0].iter())
+            .map(|&(from, ix)| (from, ix, Vec::new()))
+            .collect();
+        for round in &rounds[1..] {
+            let mut next = Vec::new();
+            for (from, ix, way) in &ways {
+                for (to, state, e) in steps(from, *ix) {
+                    if next.len() < limit && round.contains(&(to, state)) {
+                        next.push((to, state, [way.clone(), vec![vec![e]]].concat()));
+                    }
+                }
+            }
+            ways = next;
+        }
+        ways.into_iter().map(|(_, _, way)| way).collect()
+    }
+
+    /// ENG-1303: every call (caller, call site, called routine) over which `root` sends with one of
+    /// `sites`, calls that [`Self::sends`] knows.
+    fn calls_to_send<'s>(&'s self, root: &str, sites: &[&Fact]) -> SendCalls<'s> {
+        let mut calls = SendCalls::new();
+        for site in sites {
+            let sends = site
+                .witness_callsite_id()
+                .and_then(|s| self.pd.sends.get(s));
+            let Some((sends, (from, (_, states)))) =
+                sends.and_then(|s| Some((s, s.callers.get_key_value(root)?)))
+            else {
+                continue;
+            };
+            let mut open: Vec<(&str, StateIx)> = states.iter().map(|&ix| (&**from, ix)).collect();
+            let mut seen = std::collections::HashSet::new();
+            while let Some((from, ix)) = open.pop() {
+                if seen.insert(ix) {
+                    for step in &sends.on[&ix] {
+                        let sites = calls.entry((from, &*step.to)).or_default();
+                        sites.push(step.callsite.as_deref());
+                        open.push((&step.to, step.state));
+                    }
+                }
+            }
+        }
+        calls
+    }
 }
 
 /// Whether a read of a tree applies rule B (spec 2026-10-23 §14.3.5): `On`, the
@@ -1898,9 +2011,34 @@ pub struct CarrierCache<'i>(
     /// Per `include_reads`, every routine that may reach ANY effect
     /// ([`CarrierCache::reaching_any`]).
     std::sync::Mutex<HashMap<bool, std::sync::Arc<std::collections::HashSet<&'i str>>>>,
+    /// Per carrier key, [`CarrierCache::reaching_unchosen`].
+    std::sync::Mutex<HashMap<CarrierKey, std::sync::Arc<std::collections::HashSet<&'i str>>>>,
 );
 
 impl<'i> CarrierCache<'i> {
+    /// ENG-1303: as [`Self::reaching`], for the carriers whose HTTP call has a method that no
+    /// parameter chooses: a routine that isn't in the set reaches calls with a chosen method only.
+    fn reaching_unchosen(
+        &self,
+        fact: &Fact,
+        idx: &'i FingerprintIndexes,
+    ) -> std::sync::Arc<std::collections::HashSet<&'i str>> {
+        let key = CarrierKey::of(fact);
+        if let Some(set) = self.3.lock().expect("carrier cache lock").get(&key) {
+            return std::sync::Arc::clone(set);
+        }
+        let carriers = self.of(fact, idx);
+        let unchosen = carriers.iter().copied().filter(|c| {
+            let facts = idx.direct_facts_by_routine.get(*c).into_iter().flatten();
+            facts
+                .filter(|d| is_bfs_carrier(d, fact))
+                .any(|d| idx.sends("", d).is_none())
+        });
+        let seen = std::sync::Arc::new(callers_closure(unchosen, idx));
+        let mut sets = self.3.lock().expect("carrier cache lock");
+        std::sync::Arc::clone(sets.entry(key).or_insert(seen))
+    }
+
     /// The carriers of `fact`: the subjects of the ordinary direct facts that
     /// [`is_bfs_carrier`] accepts. `fact_equivalent` requires `op` and
     /// `resource_kind` equal, so only that bucket can hold one.
@@ -2975,14 +3113,15 @@ fn reconstruct_witness_paths<'i>(
     }
 }
 
+/// Calls: the caller and the routine it calls, with the call sites (`None`: an event or a trigger).
+type SendCalls<'f> = HashMap<(&'f str, &'f str), Vec<Option<&'f str>>>;
+
+/// The steps of a path, each with its equal-JSON edges.
+type SendWay<'f> = Vec<Vec<&'f SnapshotGraphEdge>>;
+
 /// One walked candidate: each step's equal-JSON edges, its end key, the
 /// routine it ends at, and the boundary edge of a boundary end.
-type Walked<'f> = (
-    Vec<Vec<&'f SnapshotGraphEdge>>,
-    EndKey,
-    &'f str,
-    Option<&'f SnapshotGraphEdge>,
-);
+type Walked<'f> = (SendWay<'f>, EndKey, &'f str, Option<&'f SnapshotGraphEdge>);
 
 /// The candidates of `marking` over `dag` (spec §14.3.1 item 4 (b)): one
 /// trie walk per candidate length, ascending, until `limit` are found. The
@@ -3078,7 +3217,8 @@ struct SiteWitnesses<'i> {
     /// detail (an HTTP method, a storage or file operation) is the site's, not
     /// the representative's, so two representatives of one kind (another
     /// confidence, another argument source) that reach one site give one row.
-    outcomes: Vec<(WitnessOutcomeExt, Option<&'i Fact>)>,
+    /// `true` (ENG-1303): the root's value rules the call, or every call behind the crossing, out.
+    outcomes: Vec<(WitnessOutcomeExt, Option<&'i Fact>, bool)>,
     /// A routine at the depth bound may reach a carrier beyond it: the sites
     /// listed are not known to be all of them.
     partial: bool,
@@ -3204,33 +3344,69 @@ fn reconstruct_site_witnesses<'i>(
             .filter(|s| is_bfs_carrier(s, fact));
         for site in sites {
             let terminal = terminal_hop_from_fact(site, idx);
-            let candidates: Vec<Candidate> = found
-                .iter()
-                .filter(|(_, end, _, _)| *end == EndKey::Carrier)
-                .map(|(steps, end, _, _)| {
-                    candidate(
-                        steps,
-                        Some(terminal.clone()),
-                        end.clone(),
-                        None,
-                        hop_cache,
-                        idx,
-                    )
-                })
-                .collect();
-            if !candidates.is_empty() {
-                outcomes.push((close(candidates, walk_truncated), Some(site)));
-            }
+            let mut close_ways = |ways: &mut dyn Iterator<Item = &SendWay<'i>>, truncated| {
+                let candidates: Vec<Candidate> = ways
+                    .map(|steps| {
+                        let terminal = Some(terminal.clone());
+                        candidate(steps, terminal, EndKey::Carrier, None, hop_cache, idx)
+                    })
+                    .collect();
+                (!candidates.is_empty()).then(|| close(candidates, truncated))
+            };
+            let sends = idx.sends(root_id, site);
+            let outcome = match sends {
+                None | Some(None) => {
+                    let carried = found.iter().filter(|w| w.1 == EndKey::Carrier);
+                    close_ways(&mut carried.map(|w| &w.0), walk_truncated)
+                }
+                Some(Some(_)) => {
+                    let ways = idx.ways_to_send(root_id, site, cap + 1);
+                    let truncated = ways.len() > cap;
+                    // Only through a dependency: the row stays, and says that its path is missing.
+                    close_ways(&mut ways.iter(), truncated).or_else(|| {
+                        let mut none = close(Vec::new(), false);
+                        none.incomplete = true;
+                        Some(none)
+                    })
+                }
+            };
+            outcomes.extend(outcome.map(|o| (o, Some(site), sends == Some(None))));
         }
     }
     // The crossings: every edge from the root or a primary routine of the DAG
     // into a dependency routine of it (each a leaf that may reach a carrier),
     // shortest or not: each call site is its own entry point. A crossing's
     // paths are the shortest paths to the routine it leaves.
-    let mut by_source: BTreeMap<Option<&'i str>, Vec<&'i SnapshotGraphEdge>> = BTreeMap::new();
+    // First those that may send, then the others.
+    let mut by_source: BTreeMap<(bool, Option<&'i str>), Vec<&'i SnapshotGraphEdge>> =
+        BTreeMap::new();
+    // ENG-1303: ruled out is one behind which only calls with a chosen method lie, none of which the
+    // root's value picks over it.
+    let chosen: Vec<&Fact> = (carriers.iter())
+        .filter_map(|c| idx.direct_facts_by_routine.get(*c))
+        .flatten()
+        .copied()
+        .filter(|s| is_bfs_carrier(s, fact) && idx.sends(root_id, s).is_some())
+        .collect();
+    let picked = (!chosen.is_empty()).then(|| {
+        (
+            carrier_cache.reaching_unchosen(fact, idx),
+            idx.calls_to_send(root_id, &chosen),
+        )
+    });
+    let may_send = |from: &str, to: &str, e: &SnapshotGraphEdge| {
+        picked.as_ref().is_none_or(|(unchosen, calls)| {
+            let at = edge_callsite_id(e);
+            unchosen.contains(to)
+                || calls.get(&(from, to)).is_some_and(|sites| {
+                    at.is_none() || sites.iter().any(|s| s.is_none() || *s == at)
+                })
+        })
+    };
     for &(to, e) in &dag.seeds {
         if idx.is_dependency(to) {
-            by_source.entry(None).or_default().push(e);
+            let key = (!may_send(root_id, to, e), None);
+            by_source.entry(key).or_default().push(e);
         }
     }
     for (&u, &(d, _)) in &dag.info {
@@ -3239,16 +3415,16 @@ fn reconstruct_site_witnesses<'i>(
         }
         for &e in idx.outgoing_edges.get(u).into_iter().flatten() {
             if edge_has_hop(e)
-                && edge_to(e).is_some_and(|v| {
-                    v != root_id && idx.is_dependency(v) && dag.info.contains_key(v)
-                })
+                && let Some(v) = edge_to(e)
+                    .filter(|&v| v != root_id && idx.is_dependency(v) && dag.info.contains_key(v))
             {
-                by_source.entry(Some(u)).or_default().push(e);
+                let key = (!may_send(u, v, e), Some(u));
+                by_source.entry(key).or_default().push(e);
             }
         }
     }
-    let mut groups: BTreeMap<String, (Vec<Candidate>, bool)> = BTreeMap::new();
-    for (u, edges) in by_source {
+    let mut groups: BTreeMap<String, (Vec<Candidate>, bool, bool)> = BTreeMap::new();
+    for ((ruled_out, u), edges) in by_source {
         let (prefixes, truncated): (Vec<Vec<Vec<&'i SnapshotGraphEdge>>>, bool) = match u {
             None => (vec![Vec::new()], false),
             Some(u) => {
@@ -3269,7 +3445,11 @@ fn reconstruct_site_witnesses<'i>(
         ends.sort_by(|a, b| a.0.cmp(&b.0));
         ends.dedup_by(|a, b| a.0.id == b.0.id);
         for (end, terminal) in ends {
-            let group = groups.entry(end.id.clone()).or_default();
+            let new = || (Vec::new(), false, ruled_out);
+            let group = groups.entry(end.id.clone()).or_insert_with(new);
+            if ruled_out && !group.2 {
+                continue;
+            }
             group.1 |= truncated;
             let end = EndKey::Boundary(Rc::new(end));
             for steps in &prefixes {
@@ -3284,9 +3464,9 @@ fn reconstruct_site_witnesses<'i>(
             }
         }
     }
-    for (_, (candidates, truncated)) in groups {
+    for (_, (candidates, truncated, ruled_out)) in groups {
         if !candidates.is_empty() {
-            outcomes.push((close(candidates, truncated), None));
+            outcomes.push((close(candidates, truncated), None, ruled_out));
         }
     }
     SiteWitnesses {
@@ -5230,10 +5410,23 @@ fn conditional_effects(
         .collect()
 }
 
+/// By (type, evidence.file ?? "", evidence.line ?? 0).
+fn sort_effects(effects: &mut [DigestEffectResult]) {
+    effects.sort_by(|a, b| {
+        (a.effect_type.cmp(&b.effect_type))
+            .then_with(|| a.sort_file.cmp(&b.sort_file))
+            .then_with(|| a.sort_line.cmp(&b.sort_line))
+    });
+}
+
 #[derive(Debug, Clone)]
 pub struct DigestEntryResult {
     pub routine_id: String,
     pub effects: Vec<DigestEffectResult>,
+    /// ENG-1303: the HTTP calls that the root's value rules out ([`method_choice`](
+    /// crate::engine::l5::method_choice)), apart from what it does. The literal pass moves those that
+    /// it rules out too to `effects`, as unreachable, and drops the rest. Not serialized.
+    pub(crate) ruled_out: Vec<DigestEffectResult>,
     /// The [`SITE_ENUMERATED`] effect types whose site search stopped at the
     /// depth bound with a carrier possibly beyond it: their rows are not known
     /// to be every site, so a count of them is a lower bound. Sorted.
@@ -5279,6 +5472,17 @@ pub struct DigestEntryResult {
 }
 
 impl DigestEntryResult {
+    /// ENG-1303: of the rows from `first` on, which the literal pass took over from `ruled_out`, only
+    /// those that it found unreachable, each in its place.
+    pub(crate) fn keep_judged(&mut self, first: usize) {
+        let judged = self.effects.split_off(first);
+        let own = self.effects.len();
+        (self.effects).extend(judged.into_iter().filter(|e| e.literal_unreachable));
+        if self.effects.len() > own {
+            sort_effects(&mut self.effects);
+        }
+    }
+
     /// The site-enumerated types whose every row is one site of the root's, and all of them: the
     /// literal pass judges such a row by its site. Not one whose search stopped at the depth
     /// bound (a site may be missing).
@@ -6348,6 +6552,28 @@ fn digest_one_root<'i>(
                 effect_type_with_reads(f).is_some()
             })
             .collect();
+        // ENG-1303: and for each HTTP method that the root only reaches where its value rules the call
+        // out, one such call: the cone has no fact of it, and the reader names what is ruled out.
+        let mut ruled_out: BTreeMap<&str, Fact> = BTreeMap::new();
+        if !ordering_witness_only && !idx.pd.sends.is_empty() {
+            let calls =
+                (idx.direct_facts_by_op_kind).get(&("send".to_string(), "http".to_string()));
+            for site in calls.into_iter().flatten() {
+                if let Some(method) = http_method_of(site)
+                    && idx.sends(rid, site) == Some(None)
+                    // A direct fact is a call of the root's own; only an inherited one is searched.
+                    && !(effect_facts.iter())
+                        .any(|f| f.provenance() != "direct" && http_method_of(f) == Some(method))
+                {
+                    ruled_out.entry(method).or_insert_with(|| {
+                        let mut fields = site.fields();
+                        fields.subject = rid.to_string();
+                        fields.provenance = "inherited".to_string();
+                        fields.into()
+                    });
+                }
+            }
+        }
 
         // effectMap (IndexMap, insertion order) — ordered Vec of (key, AccumulatedEffect).
         struct AccumulatedEffect {
@@ -6379,6 +6605,8 @@ fn digest_one_root<'i>(
             /// write in the dependency): the group's resource list is then
             /// not the whole of what it writes.
             group_unresolved: usize,
+            /// ENG-1303: every way merged in is ruled out: a row of [`DigestEntryResult::ruled_out`].
+            ruled_out: bool,
         }
         let mut effect_map: Vec<(String, AccumulatedEffect)> = Vec::new();
         // O(1) key → position index over effect_map (same keys, same positions —
@@ -6423,7 +6651,8 @@ fn digest_one_root<'i>(
             "ERROR_THROW",
         ];
 
-        for fact in &effect_facts {
+        let kept = effect_facts.iter().map(|&f| (f, false));
+        for (fact, none_sends) in kept.chain(ruled_out.values().map(|f| (f, true))) {
             let Some(effect_type) = effect_type_with_reads(fact) else {
                 continue;
             };
@@ -6487,15 +6716,27 @@ fn digest_one_root<'i>(
                     carrier_cache,
                     &mut site_dags,
                 );
-                if sites.partial {
+                if sites.partial && !none_sends {
                     partial_site_types.insert(effect_type);
                 }
                 site_outcomes = sites.outcomes;
+                site_outcomes.retain(|o| !o.2 || !ordering_witness_only);
             }
-            let outcomes: Vec<(WitnessOutcomeExt, Option<&Fact>)> = if !site_outcomes.is_empty() {
-                site_outcomes
-            } else if !graded {
-                vec![(
+            let mut outcomes: Vec<(WitnessOutcomeExt, Option<&Fact>, bool)> = site_outcomes;
+            if none_sends {
+                outcomes.iter_mut().for_each(|o| o.2 = true);
+            } else if outcomes.iter().all(|o| o.2) {
+                let own = if graded {
+                    reconstruct_witness_paths(
+                        rid,
+                        fact,
+                        idx,
+                        HARD_PATH_CAP,
+                        &mut hop_cache,
+                        &mut dag_cache,
+                        carrier_cache,
+                    )
+                } else {
                     WitnessOutcomeExt {
                         paths: Vec::new(),
                         truncated: false,
@@ -6505,29 +6746,23 @@ fn digest_one_root<'i>(
                         projected: None,
                         twins: Vec::new(),
                         ends: Vec::new(),
-                    },
-                    None,
-                )]
-            } else {
-                vec![(
-                    reconstruct_witness_paths(
-                        rid,
-                        fact,
-                        idx,
-                        HARD_PATH_CAP,
-                        &mut hop_cache,
-                        &mut dag_cache,
-                        carrier_cache,
-                    ),
-                    None,
-                )]
-            };
+                    }
+                };
+                outcomes.push((own, None, false));
+            }
 
             let mut positions: Vec<usize> = Vec::new();
-            for (mut outcome, site) in outcomes {
+            for (mut outcome, site, ruled_out) in outcomes {
                 // A site's row carries the site's own detail (`SiteWitnesses`).
                 let detail = match site {
-                    Some(s) => effect_detail_of(s, &idx.stable_id_to_display),
+                    Some(s) => {
+                        let mut detail = effect_detail_of(s, &idx.stable_id_to_display);
+                        // ...but whether it surely sends is the root's to say (ENG-1303).
+                        if idx.sends(rid, s) == Some(Some(false)) {
+                            detail.retain(|(key, _)| key != "possible");
+                        }
+                        detail
+                    }
                     None => detail.clone(),
                 };
                 // ...and its own operation: the representative's names ONE site,
@@ -6798,6 +7033,7 @@ fn digest_one_root<'i>(
                             acc.via.fold_cond(c);
                         }
                         acc.via.truncated |= input_truncated;
+                        acc.ruled_out &= ruled_out;
                         // MCP output plan 1d (P2): only a database write can miss
                         // its table; a COMMIT, UI, ERROR, HTTP, FILE or background
                         // fact never has a resource, so it is no "unresolved" one.
@@ -6878,6 +7114,7 @@ fn digest_one_root<'i>(
                             group_ops: BTreeMap::new(),
                             group_states: BTreeMap::new(),
                             group_unresolved: 0,
+                            ruled_out,
                         };
                         merge(&mut acc);
                         effect_map.push((key, acc));
@@ -6923,6 +7160,7 @@ fn digest_one_root<'i>(
         #[cfg(test)]
         let mut shadows = shadows.into_iter();
         let mut effects: Vec<DigestEffectResult> = Vec::new();
+        let mut ruled_out: Vec<DigestEffectResult> = Vec::new();
         for (_key, acc) in effect_map {
             #[cfg(test)]
             {
@@ -7096,7 +7334,12 @@ fn digest_one_root<'i>(
                 .group
                 .map(|(_, resources)| resources.into_iter().collect())
                 .unwrap_or_default();
-            effects.push(DigestEffectResult {
+            let rows = if acc.ruled_out {
+                &mut ruled_out
+            } else {
+                &mut effects
+            };
+            rows.push(DigestEffectResult {
                 effect_type: acc.effect_type.to_string(),
                 boundary_group,
                 detail,
@@ -7151,20 +7394,11 @@ fn digest_one_root<'i>(
             });
         }
 
-        // Sort by (type, evidence.file ?? "", evidence.line ?? 0).
-        effects.sort_by(|a, b| {
-            if a.effect_type != b.effect_type {
-                return a.effect_type.cmp(&b.effect_type);
-            }
-            if a.sort_file != b.sort_file {
-                return a.sort_file.cmp(&b.sort_file);
-            }
-            a.sort_line.cmp(&b.sort_line)
-        });
+        sort_effects(&mut effects);
 
         // Occurrence-build: seenCanonicalKeys (canonicalKey → first occurrenceId).
         let mut seen_canonical_keys: Vec<(String, String)> = Vec::new();
-        for eff in &mut effects {
+        for eff in effects.iter_mut().chain(&mut ruled_out) {
             let existing = seen_canonical_keys
                 .iter()
                 .find(|(k, _)| k == &eff.canonical_key);
@@ -7281,6 +7515,7 @@ fn digest_one_root<'i>(
         Some(DigestEntryResult {
             routine_id: rid.to_string(),
             effects,
+            ruled_out,
             partial_site_types: partial_site_types.into_iter().map(str::to_string).collect(),
             literal_dead_sites: Vec::new(),
             literal_narrowed_sites: Vec::new(),

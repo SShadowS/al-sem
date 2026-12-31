@@ -1287,7 +1287,7 @@ fn apply_rung1_core(
         affected_ids,
     };
 
-    // Not forwarded: an object that is not read changes no definition surface.
+    // As in `cur`: an edit that changes it moves the definition surface (its item 31).
     let cut_header = a_header_is_cut(&parsed_files);
     let snapshot = LspSnapshot {
         generation: cur.generation + 1,

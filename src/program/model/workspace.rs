@@ -1043,9 +1043,48 @@ pub struct RoutineVariables {
     /// every sibling routine. Not part of [`Self::iter`] (the L2 list); [`Self::find`] reads
     /// them after the own variables and the globals, as the resolver's scope does.
     inherited: Arc<[ModelVariable]>,
+    /// ENG-1303: [`crate::program::body::ir_walk::label_names`], read by [`Self::label_owner`].
+    label_names: Box<[(String, Option<String>)]>,
+    /// ENG-1303: the second part of `label_names`' answer: a name that is no variable may be a field.
+    others_may_be_fields: bool,
+}
+
+/// ENG-1303: what the name before `::` stands for in a routine.
+pub enum LabelOwner<'a> {
+    /// A variable, or the named return value, of this type.
+    Typed(&'a str),
+    /// In some build a variable of this type, in another perhaps one of another type or none.
+    InSomeBuild(&'a str),
+    /// No variable, but perhaps a field or a column: the object's kind doesn't rule it out.
+    MaybeField,
+    /// No variable: an enum, or a field of the `Rec` row.
+    NoVariable,
 }
 
 impl RoutineVariables {
+    /// ENG-1303: with what [`Self::label_owner`] needs.
+    #[must_use]
+    pub(crate) fn with_label_names(
+        mut self,
+        (names, others_may_be_fields): (Vec<(String, Option<String>)>, bool),
+    ) -> Self {
+        self.label_names = names.into();
+        self.others_may_be_fields = others_may_be_fields;
+        self
+    }
+
+    /// ENG-1303: what the name `is_name` accepts stands for in a label (`Gear::Lift`).
+    pub fn label_owner(&self, is_name: impl Fn(&str) -> bool) -> LabelOwner<'_> {
+        let named = self.label_names.iter().find(|(n, _)| is_name(n));
+        match (named, self.find(|v| is_name(&v.name))) {
+            (Some((_, Some(ty))), _) => LabelOwner::Typed(ty),
+            (Some((_, None)), Some(v)) => LabelOwner::InSomeBuild(&v.declared_type),
+            (None, Some(v)) => LabelOwner::Typed(&v.declared_type),
+            (_, None) if self.others_may_be_fields => LabelOwner::MaybeField,
+            (_, None) => LabelOwner::NoVariable,
+        }
+    }
+
     /// ENG-493: these variables plus the base object's `protected var`s an extension sees.
     #[must_use]
     pub fn with_inherited(mut self, inherited: Arc<[ModelVariable]>) -> Self {
@@ -1070,8 +1109,7 @@ impl RoutineVariables {
         Self {
             own,
             globals: Arc::default(),
-            shadowed: Box::default(),
-            inherited: Arc::default(),
+            ..Self::default()
         }
     }
 
@@ -1097,7 +1135,7 @@ impl RoutineVariables {
             own,
             globals,
             shadowed,
-            inherited: Arc::default(),
+            ..Self::default()
         }
     }
 
@@ -1375,6 +1413,9 @@ pub struct ModelRoutine {
     /// ENG-78: the line of the first statement with an `#if` inside it, 1-based
     /// ([`crate::program::body::ir_walk::varying_statement`]). `None` for nearly every routine.
     pub varying_line: Option<u32>,
+    /// ENG-1303: whether the parameters, or the variables it sees, are listed as one build has them
+    /// only (an `#if` in the signature, or a nested one in a `var` section).
+    pub declarations_vary: bool,
     /// ENG-1186: which of its object's rows at one place in the source declares this routine: `0`,
     /// but for a later copy of an object whose header `#if` splits over several bases. The copies
     /// share one body, so no place in the source tells their routines apart
@@ -3233,7 +3274,12 @@ fn project_ir(
                 _ => Arc::clone(&inherited),
             };
             let variables = RoutineVariables::new(own_variables, routine_globals)
-                .with_inherited(routine_inherited);
+                .with_inherited(routine_inherited)
+                .with_label_names(crate::program::body::ir_walk::label_names(
+                    &ir_file.ir,
+                    o,
+                    ir_routine,
+                ));
             // The round trip that makes this a representation change and nothing more:
             // the shared form must re-yield the L2 list element-for-element, in order.
             // (`initializer` is excluded only because it is `None` for every global and
@@ -3614,6 +3660,13 @@ fn project_ir(
                     ir_file, source, ir_routine,
                 )
                 .map(|at| source[..at].matches('\n').count() as u32 + 1),
+                declarations_vary: ir_routine
+                    .body
+                    .is_some_and(|b| !ir_file.ir.signature_complete(b))
+                    || !crate::program::body::ir_walk::lists_every_variable(
+                        &ir_file.ir,
+                        ir_routine,
+                    ),
                 object_copy,
                 names_vary: crate::program::body::ir_walk::own_record_varies(
                     &ir_file.ir,
@@ -4261,6 +4314,7 @@ fn rewrite_routine_site_ids(r: &mut ModelRoutine, f: &dyn Fn(&str) -> String) {
         entry_temp_guard_receiver: _,
         table_event_exits: _,
         varying_line: _,
+        declarations_vary: _,
         object_copy: _,
         names_vary: _,
         recordref_bindings: _,

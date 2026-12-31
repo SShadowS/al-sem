@@ -1072,6 +1072,74 @@ codeunit 54811 "R Rows"
     assert!(front.shutdown().graceful);
 }
 
+/// ENG-1303: the HTTP method a caller's value chooses follows an edit of the value, and one that only
+/// lets a routine beside the call (`Turn`) change the value.
+#[test]
+fn a_chosen_http_method_follows_an_edit() {
+    const APP: &str = r#"{"id":"50890000-0000-0000-0000-000000001305","name":"Cranes","publisher":"t","version":"1.0.0.0"}"#;
+    const YARD: &str = r#"codeunit 50891 "Crane Yard"
+{
+    procedure Signal(Kind: Integer) var Client: HttpClient; Body: HttpContent; Answer: HttpResponseMessage; begin case Kind of 1: Client.Get('https://example.com/crane', Answer); 2: Client.Put('https://example.com/crane', Body, Answer); end; end;
+}"#;
+    const DECK: &str = r#"codeunit 50892 "Crane Deck"
+{
+    procedure Pass(Kind: Integer) var Yard: Codeunit "Crane Yard"; Gear: Codeunit "Crane Gear"; begin Gear.Turn(Kind); Yard.Signal(Kind); end;
+}"#;
+    const GEAR: &str =
+        r#"codeunit 50893 "Crane Gear" { procedure Turn(Kind: Integer) begin Kind := 2; end; }"#;
+    const BOSS: &str = r#"codeunit 50894 "Crane Boss" { procedure Lifts() var Deck: Codeunit "Crane Deck"; begin Deck.Pass(1); end; }"#;
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    for (name, text) in [
+        ("app.json", APP),
+        ("Yard.al", YARD),
+        ("Deck.al", DECK),
+        ("Gear.al", GEAR),
+        ("Boss.al", BOSS),
+    ] {
+        write(name, text);
+    }
+    let w = dir.path().to_str().unwrap();
+    let argv = [
+        "digest",
+        w,
+        "--detail",
+        "--routine",
+        "Crane Boss::Lifts",
+        "--format",
+        "json",
+        "--deterministic",
+    ];
+    let mut front = front(dir.path());
+    let mut step = |want: &[(&str, bool)]| {
+        let fresh = cli_answer(front.ask(ask(&argv)).outcome);
+        let v: serde_json::Value = serde_json::from_slice(&fresh.0).expect("json");
+        let entries = v["payload"]["entries"][0]["effects"].as_array().unwrap();
+        let mut got: Vec<(&str, bool)> = (entries.iter())
+            .filter(|x| x["status"] == "live")
+            .map(|x| &v["payload"]["effects"][x["effect"].as_str().unwrap()])
+            .filter(|e| e["type"] == "HTTP")
+            .map(|e| &e["detail"])
+            .map(|d| (d["method"].as_str().unwrap(), d["possible"] == "true"))
+            .collect();
+        got.sort_unstable();
+        assert_eq!(got, want);
+        assert_eq!(fresh, cli(&argv), "refreshed equals cold");
+    };
+    step(&[("Get", false)]);
+    write("Boss.al", &BOSS.replace("Pass(1)", "Pass(2)"));
+    step(&[("Put", false)]);
+    write("Gear.al", &GEAR.replace("(Kind", "(var Kind"));
+    step(&[("Get", true), ("Put", true)]);
+    write("Gear.al", GEAR);
+    step(&[("Put", false)]);
+    // The caller passes 2 as before, and now 2 is the label of the other call.
+    let labels = YARD.replace("of 1:", "of 2:").replace("; 2:", "; 1:");
+    write("Yard.al", &labels);
+    step(&[("Get", false)]);
+    assert!(front.shutdown().graceful);
+}
+
 /// The front end's decisions are mandatory when a command reads paths: an
 /// ask without them is refused `protocol` (the child never decides); with
 /// them and its diff file shipped as `requestFiles` (the child never reads

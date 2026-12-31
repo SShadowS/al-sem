@@ -24,7 +24,7 @@ const DESK: &str = r#"codeunit 50871 "Parcel Desk"
     local procedure Hand() var Client: HttpClient; Body: HttpContent; Answer: HttpResponseMessage; begin Client.Post('https://example.com/hand', Body, Answer); end;
     procedure Booking() begin Fetch(); Hand(); Commit(); end;
     procedure Reading() begin Fetch(); Commit(); end;
-    procedure LateBooking() begin Convey(2); Commit(); end;
+    procedure LateBooking(Kind: Integer) begin Convey(Kind); Commit(); end;
 }
 "#;
 
@@ -87,8 +87,8 @@ fn routine<'s>(source: &'s str, f: &Value) -> &'s str {
 /// Discrimination: as the module's, the farther call is gone.
 #[test]
 fn a_digest_lists_both_methods() {
-    // `Shared` (one URL for both methods) is the control: no call twice.
-    for name in ["TwoCallees", "FarGet", "Shared", "Ping"] {
+    // `Middle` (one URL for both methods) is the control: no call twice.
+    for name in ["TwoCallees", "FarGet", "Middle", "Ping"] {
         let routine = format!("Parcel Desk::{name}");
         let doc = alsem("", &["digest", ".", "--detail", "--routine", &routine]);
         let effects = doc["payload"]["effects"].as_object().unwrap();
@@ -98,11 +98,11 @@ fn a_digest_lists_both_methods() {
             .collect();
         methods.sort_unstable();
         assert_eq!(methods, ["Get", "Post"], "{name}");
-        // `Convey` chooses by its parameter, and only `Shared` gets there.
+        // `Convey` chooses by its parameter, and only `Middle` gets there.
         let possible = (effects.values())
             .filter(|e| e["detail"]["possible"] == "true")
             .count();
-        assert_eq!(possible, if name == "Shared" { 2 } else { 0 }, "{name}");
+        assert_eq!(possible, if name == "Middle" { 2 } else { 0 }, "{name}");
     }
 }
 
@@ -170,13 +170,13 @@ fn an_older_fingerprint_file_still_compares() {
             assert!(mine.insert(text(&f["extra"]["method"])), "twice: {f:#}");
         }
     }
-    // TwoCallees, Shared, Middle, FarGet, Ping, Pong, Booking and LateBooking.
-    assert_eq!(methods.values().filter(|m| m.len() == 2).count(), 8);
-    // Both rows of Convey, Middle, Shared and LateBooking.
+    // TwoCallees, Middle, FarGet, Ping, Pong, Booking and LateBooking.
+    assert_eq!(methods.values().filter(|m| m.len() == 2).count(), 7);
+    // Both rows of Convey, Middle and LateBooking; Shared passes a fixed value (ENG-1303).
     let marked = new.to_string().matches("\"possible\":true").count();
-    assert_eq!(marked, 8);
+    assert_eq!(marked, 6);
 
-    // What `diff` finds from a file in which those eight lack the methods `gone`, and no row says
+    // What `diff` finds from a file in which those seven lack the methods `gone`, and no row says
     // that it is only possible.
     let findings = |gone: &[&str]| {
         let mut old = new.clone();
@@ -220,7 +220,8 @@ fn a_rule_on_one_method_finds_it_behind_another() {
         ),
         (
             "policy-no-get",
-            "TwoCallees Shared Middle Convey FarGet Around Ping Pong OnlyGet Fetch Booking Reading LateBooking",
+            // Not `Shared`, which asks for the other (ENG-1303).
+            "TwoCallees Middle Convey FarGet Around Ping Pong OnlyGet Fetch Booking Reading LateBooking",
         ),
     ] {
         let mine: Vec<&Value> = found.iter().filter(|f| f["detector"] == rule).collect();
@@ -785,11 +786,11 @@ const CHOICES: &[Row] = &[
         "if Kind = 1 then PUT; PUT;",
         "Put",
     ),
-    ("NearMaybe", "", "", "IfKind(2); Step();", "Get Put"),
+    ("NearMaybe", "", "", "IfKind(Size); Step();", "Get Put"),
     // One call further back, the choice is made while `NearMaybe`'s rows are merged.
     ("BehindNearMaybe", "", "", "NearMaybe();", "Get Put"),
     ("Step", "", "", "BothAlways();", "Get Put"),
-    ("OnlyMaybe", "", "", "IfKind(2);", "Put?"),
+    ("OnlyMaybe", "", "", "IfKind(Size);", "Put?"),
     // What some build sends counts.
     (
         "ByBuild",

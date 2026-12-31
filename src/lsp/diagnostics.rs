@@ -334,7 +334,11 @@ pub fn compute_for_files(
 /// `delta.affected_ids` — this function's two union terms — making the
 /// cover complete. `affected_ids` is a superset (Task 1's own doc: also
 /// includes removed/added decl ids), so over-inclusion here is safe, just
-/// occasionally recomputes one extra unaffected file.
+/// occasionally recomputes one extra unaffected file. What else the
+/// unused-procedure rule reads of other files
+/// ([`LspSnapshot::expression_may_call`]) is a "may run" caller, whose
+/// target is in `affected_ids` too, or in their `DefSurface`: an edit of it
+/// takes rung 2 (ENG-1344).
 ///
 /// **Why a `decls_by_file` scan and not a `decl_by_id` lookup** (final
 /// whole-branch review finding): a cross-file-duplicate `RoutineNodeId` is
@@ -1593,6 +1597,63 @@ mod tests {
             "BFile.Proc must flip to unused after CallerA's only call is \
              removed; got {after_b:?}"
         );
+    }
+
+    /// ENG-1344: a file whose only object is not read, since `#if` cuts its header, takes the
+    /// "never called" hint of `Work` away in another file. A save that empties that file brings the
+    /// hint back, and one that writes the object again takes it away, as on a cold build.
+    #[test]
+    fn a_save_of_an_object_not_read_moves_the_hint_in_another_file() {
+        use crate::lsp::updater::{ChangeEvent, Updater};
+        let dir = tempfile::tempdir().unwrap();
+        write_app(dir.path(), "10000000-0000-0000-0000-000000000013", "R13");
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write(
+            "Cu.al",
+            "codeunit 50100 Worker\n{\n    procedure Work()\n    begin\n    end;\n}\n",
+        );
+        let cut = "codeunit 50101\n#if A\nUser\n#else\n\"User Old\"\n#endif\n{\n    trigger OnRun()\n    var\n        W: Codeunit Worker;\n    begin\n        W.Work();\n    end;\n}\n";
+        let empty = "// Nothing here.\n";
+        let (enc, cfg) = (PositionEncoding::Utf16, DiagnosticConfig::default());
+        let mut wrong = Vec::new();
+        for steps in [[cut, empty, cut], [empty, cut, empty]] {
+            write("User.al", steps[0]);
+            let (mut cur, parsed) =
+                LspSnapshot::build_full_with_parsed(dir.path(), OnDuplicate::Label).unwrap();
+            let mut updater = Updater::new(dir.path().to_path_buf(), parsed);
+            let mut shown = compute_all(&cur, enc, &cfg);
+            for (i, text) in steps.iter().enumerate().skip(1) {
+                write("User.al", text);
+                let batch = [ChangeEvent::FileSaved(dir.path().join("User.al"))];
+                // As the server does it: the files a rung-1 save covers, else every file.
+                let ctx = updater.rung1_context(&cur);
+                let scoped = updater.apply_batch_scoped(&cur, &batch, &ctx);
+                drop(ctx);
+                let next = match scoped {
+                    Some((next, delta)) => {
+                        let cover = rung1_cover(&next, &delta);
+                        shown.extend(compute_for_files(&next, enc, &cfg, &cover));
+                        next
+                    }
+                    None => {
+                        let (next, _) = updater.apply_batch(&cur, &batch).unwrap();
+                        shown = compute_all(&next, enc, &cfg);
+                        next
+                    }
+                };
+                let fresh = compute_all(&build(dir.path()), enc, &cfg);
+                let uri = workspace_uri(&next, "Cu.al");
+                let hinted = codes_of(&fresh[&uri]).contains(&"unused-procedure".to_string());
+                if hinted != (*text == empty) {
+                    wrong.push(format!("{i} hinted {hinted}: a cold build"));
+                }
+                if shown[&uri] != fresh[&uri] {
+                    wrong.push(format!("{i} not as a cold build, which hints: {hinted}"));
+                }
+                cur = next;
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     // ── Final whole-branch review finding: the cover must include EVERY ────
