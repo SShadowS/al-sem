@@ -481,6 +481,19 @@ line says so where it was not asked, or where it answered right.
   salt line or two, fails the test.
 - A branch whose goldens were minted before this change must rebase and mint again.
 
+### Security (TLS-523: the privacy scan is stricter)
+
+- `scripts/privacy-scan` asks one thing more of a name, on top of every rule it had: a release declares an object or
+  procedure of that name, or Microsoft's source has it. A release's declaration alone is never enough. Microsoft's name
+  of one word, or with spaces, counts only where it stands in double quotes there.
+- An object number is judged by the same rule for its object's name. The script's header has the exceptions.
+- The name of an `.al` file of any release is a hit.
+- Two new lists in the privacy folder, each with at least one entry, or the scan refuses with exit 2. `released.txt`
+  names the source folders of the app's releases: absolute, and none of them holds, or lies in, the repository or a
+  private folder. `names.txt` holds more private names of any kind, without double quotes.
+- `ALSEM_PRIVACY_CDO` names the released snapshot and then the releases, with colons between them. One folder alone is
+  both. With it set, `released.txt` is not read.
+
 ### Changed (ENG-1302: an object named with its namespace is the one of that namespace)
 
 - `Codeunit::Mill.Crane`, `Page::Mill.Board`, `Database::Mill.Crate` and `part(Sub; Mill.Board)` are now read with their
