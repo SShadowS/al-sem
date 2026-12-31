@@ -77,7 +77,9 @@ const EXES: [(&str, &str, &str); 8] = [
 /// listed `cli` executable (default `cli-old`). The IR folder a call is given
 /// is logged with its entry count, and the call adds an entry. `STUB_AT_BUILD` (shell)
 /// runs in the test build, `STUB_AT_RECHECK` in a fixture's second listing: its first
-/// run's end check, after every phase.
+/// run's end check, after every phase. ⟨TLS-524⟩ `STUB_FRESH_RC` is the exit code of a phase's
+/// own build (its output goes to `<phase>.fresh`); `notes` has each call with `+` when an
+/// in-flight record lay in the build folder, else `-`.
 const CARGO: &str = r#"#!/bin/sh
 fx="$STUB_FX"
 # A workspace root, as real cargo finds it from a folder inside (`STUB_TOP`).
@@ -85,6 +87,8 @@ fx="$STUB_FX"
 # TLS-308: the build folder check asks cargo for its target dir: the checkout's own.
 case " $* " in *' metadata '*) printf '{"target_directory":"%s/target"}\n' "$PWD"; exit 0 ;; esac
 echo "$*" >> "$fx/calls"
+noted=-; [ -z "$(ls "$PWD/target/cdo/.heal-inflight" 2>/dev/null)" ] || noted=+
+echo "$noted $*" >> "$fx/notes"
 case " $* " in
 *' --message-format=json '*)
   [ ! -e "$fx/listed" ] || eval "$STUB_AT_RECHECK"; : > "$fx/listed"
@@ -99,7 +103,9 @@ case " $* " in
   printf '{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"dep"},"fresh":%s,"executable":null}\n' "$fresh"
   printf '{"reason":"build-finished","success":true}\n'
   exit 0 ;;
-*' --no-run '*) eval "$STUB_AT_BUILD"; exit 0 ;;
+*' --no-run '*)
+  case "$(readlink /proc/$$/fd/1)" in *.fresh) exit "${STUB_FRESH_RC:-0}" ;; esac
+  eval "$STUB_AT_BUILD"; exit 0 ;;
 *' --list '*) exit 0 ;;
 esac
 if [ -n "$STUB_DO" ]; then case " $* " in *"$STUB_ON"*) eval "$STUB_DO" ;; esac; fi
@@ -2715,6 +2721,59 @@ fn tmpdir_in_a_walked_folder_skips_nothing() {
     assert!(!r.text.contains("skipped as proven"), "skipped: {}", r.text);
     let why = format!("TMPDIR ({t}) is inside the CDO workspace");
     assert!(r.text.contains(&why), "{}", r.text);
+}
+
+/// ⟨TLS-524⟩ In a whole run every cargo call that may build has an in-flight record in the
+/// build folder (a kill there resets it) and no test run has one (a kill there costs no
+/// build). Each long stretch without cargo is followed by a build call: lib_cdo's second half,
+/// and the impact phase after its warm-up. A phase's build that failed keeps its record.
+///
+/// Proofs: `pass_listing` with plain `cargo` -> `-` at a listing; no `phase_fresh` in
+/// `lib_tests` or `ir_cache_phase` -> the neighbour asserts; `heal_done` after a failed
+/// call in `cargo_noted` -> the last assert.
+#[cfg(target_os = "linux")]
+#[test]
+fn every_build_is_noted_and_no_test_run_is() {
+    let fx = Fx::new();
+    let notes = || {
+        let text = std::fs::read_to_string(fx.root.join("notes")).unwrap();
+        std::fs::remove_file(fx.root.join("notes")).unwrap();
+        text
+    };
+    let before = |calls: &str, call: &str| {
+        let lines: Vec<&str> = calls.lines().filter(|l| !l.starts_with("IR ")).collect();
+        let at = lines.iter().position(|l| l.contains(call));
+        let at = at.unwrap_or_else(|| panic!("no {call}: {calls}"));
+        lines[at - 1].to_owned()
+    };
+    fx.gate(&[], &[]).ok();
+    let text = notes();
+    let (mut builds, mut runs) = (0, 0);
+    for line in text.lines() {
+        let build = line.contains(" --no-run ");
+        assert_eq!(line.starts_with('+'), build, "{line}\n{text}");
+        if build { builds += 1 } else { runs += 1 }
+    }
+    assert!(builds > 8 && runs > 6, "{text}");
+    let lib = "test --profile cdo --no-run -p al-sem --lib";
+    assert_eq!(before(&fx.calls(), "--lib cdo -- "), lib);
+
+    fx.reset_calls();
+    fx.gate(&["--only", "impact"], &[]).ok();
+    let calls = fx.calls();
+    let own = "test --profile cdo --no-run --test cli";
+    assert_eq!(before(&calls, "--test cli output_cdo::cdo_impact"), own);
+    let warm = calls.lines().position(|l| l.starts_with("alsem analyze "));
+    let last = calls.lines().collect::<Vec<_>>();
+    let last = last.iter().rposition(|l| *l == own);
+    assert!(warm.is_some() && warm < last, "{calls}");
+
+    let inflight = fx.repo().join("target/cdo/.heal-inflight");
+    let left = || std::fs::read_dir(&inflight).unwrap().count();
+    assert_eq!(left(), 0);
+    let r = fx.gate(&["--only", "l4"], &[("STUB_FRESH_RC", "101")]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(left(), 1, "{}", r.text);
 }
 
 /// TLS-446: `--only impact` runs `output_cdo_impact` with the full gate's command. Nothing
