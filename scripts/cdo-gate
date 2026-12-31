@@ -848,7 +848,7 @@ pass_file_line() { # <label> <file>: appends its sha256, or none, to pass_ctx_te
 # sorted (section 1). Every artifact must be fresh.
 pass_listing() {
     local json roles role path h lines=""
-    json=$(cargo test "${profile[@]}" --no-run --message-format=json "${build_targets[@]}" 2>/dev/null) ||
+    json=$(cargo_noted test "${profile[@]}" --no-run --message-format=json "${build_targets[@]}" 2>/dev/null) ||
         { pass_fail="the cargo listing failed"; return 1; }
     roles=$(jq -r 'select(.reason == "compiler-artifact")
         | if .fresh != true then "stale \(.target.name)"
@@ -2298,9 +2298,29 @@ for phase in "${only_phases[@]}"; do
     # `output` and `impact` are one target.
     [[ " ${only_build[*]} " == *" ${targets[*]} "* ]] || only_build+=("${targets[@]}")
 done
+# ⟨TLS-516⟩ The compilers of al-sem's lib test and of a large test target take 6 to 8 GB each,
+# and two at once ended a landing. So a small container builds in steps, never two of them
+# side by side: a small test, which brings the dependencies and the lib (for a subset without
+# l4 that one test is extra); the other test programs, one compiler at a time; last and alone
+# the lib's own test program. ⟨TLS-524⟩ That one keeps the usual jobs: with one job rustc also
+# generates code on one thread, which took about 11 minutes. One command a line, for the
+# build (build_tests) and the dry run.
+build_steps() { # <cargo's target arguments>
+    local call="cargo test --profile cdo --no-run" t others="" lib=0
+    if ! mem_small; then
+        echo "$call $*"
+        return
+    fi
+    echo "$call -p al-sem --test l4_summary_differential"
+    for t in "$@"; do
+        if [[ "$t" == --lib ]]; then lib=1; else others+=" $t"; fi
+    done
+    [[ "$others" != *" --test "* ]] || echo "CARGO_BUILD_JOBS=1 $call$others"
+    ((lib == 0)) || echo "$call -p al-sem --lib"
+}
 if [[ "$dry_run" == 1 ]]; then
     echo "cdo-gate: SUBSET --only $only (dry run: nothing built or run)"
-    echo "cdo-gate:   build: cargo test --profile cdo --no-run ${only_build[*]}"
+    build_steps "${only_build[@]}" | sed 's/^/cdo-gate:   build: /'
     echo "cdo-gate:   phases, one after another: ${only_phases[*]}"
     echo "cdo-gate:   not run: speed and every phase not named"
     [[ " ${only_phases[*]}" == *" output_cdo"* ]] &&
@@ -2901,7 +2921,7 @@ run_phase() {
     # and `wait` is one it can interrupt, so a TERM sent to the gate's PID
     # alone stops it at once instead of after the phase (review r3, sol). The
     # command's own status goes through a file (`PIPESTATUS` is the foreground's).
-    { "$@" 2>&1; echo $? > "$logs/$name.rc"; } | stamp > "$logs/$name.log" &
+    { { phase_fresh "$name" && "$@"; } 2>&1; echo $? > "$logs/$name.rc"; } | stamp > "$logs/$name.log" &
     wait $!
     # The end sample as the command ends, before its seconds are written.
     read -r susp1 boot1 _m < <(host_clocks) || true
@@ -2943,6 +2963,33 @@ run_phase() {
         echo "cdo-gate: [$name] VOID, exit $rc ($secs s): $void"
     else
         echo "cdo-gate: [$name] FAILED, exit $rc ($secs s)"
+    fi
+    return "$rc"
+}
+
+# ⟨TLS-524⟩ cargo_noted <cargo's arguments>: a cargo call after the test build that may build
+# again (a file changed since), under an in-flight record of the calling shell's own (as
+# target_heal.py's, whose `done` removes it): a kill in it makes the next run reset the folder.
+# A call that failed keeps its record (why: at the heal_done after the test build).
+cargo_noted() {
+    local me=$BASHPID start dir="$heal_td/cdo/.heal-inflight"
+    start=$(heal_pstart "$me") && mkdir -p "$dir" && : > "$dir/$me.$start" || {
+        echo "cdo-gate: no in-flight record could be written in $dir; not building"
+        return 1
+    }
+    cargo "$@" || return
+    heal_done
+}
+# phase_fresh <phase>: whatever a test phase would build is built here, so a kill in its tests
+# costs no build. Nothing to build: about 0.2 s, and no line.
+phase_fresh() {
+    local targets out="$logs/$1.fresh" rc=0
+    read -r -a targets <<< "$(only_build_of "$1")"
+    ((${#targets[@]} > 0)) || return 0
+    cargo_noted test "${profile[@]}" --no-run "${targets[@]}" </dev/null >"$out" 2>&1 || rc=$?
+    if ((rc)) || grep -q '^ *Compiling ' "$out"; then
+        echo "cdo-gate: [$1] built again (exit $rc): a file changed since the test build"
+        cat "$out"
     fi
     return "$rc"
 }
@@ -3105,26 +3152,11 @@ fi
 build_targets=(--test program_resolve_harness --test lsp --test l4_summary_differential
     --test cli -p al-sem --lib)
 [[ -n "$only" ]] && build_targets=("${only_build[@]}")
-# ⟨TLS-516⟩ The compilers of al-sem's lib test and of a large test target take 6 to 8 GB each,
-# and two at once ended a landing. So a small container builds in steps, never two of them
-# side by side: a small test, which brings the dependencies and the lib (for a subset without
-# l4 that one test is extra); the other test programs, one compiler at a time; last and alone
-# the lib's own test program. ⟨TLS-524⟩ That one keeps the usual jobs: with one job rustc also
-# generates code on one thread, which took about 11 minutes.
 build_tests() {
-    if ! mem_small; then
-        cargo test "${profile[@]}" --no-run "${build_targets[@]}"
-        return
-    fi
-    cargo test "${profile[@]}" --no-run -p al-sem --test l4_summary_differential || return
-    local t others=() lib=0
-    for t in "${build_targets[@]}"; do
-        if [[ "$t" == --lib ]]; then lib=1; else others+=("$t"); fi
-    done
-    if [[ " ${others[*]}" == *" --test "* ]]; then
-        CARGO_BUILD_JOBS=1 cargo test "${profile[@]}" --no-run "${others[@]}" || return
-    fi
-    ((lib == 0)) || cargo test "${profile[@]}" --no-run -p al-sem --lib
+    local step
+    while read -r -a step; do
+        env "${step[@]}" </dev/null || return
+    done < <(build_steps "${build_targets[@]}")
 }
 if ! run_phase build build_tests; then
     tail -n 60 "$logs/build.log"
@@ -3145,6 +3177,11 @@ if ! run_phase build build_tests; then
     echo "cdo-gate: FAIL (the build; full log: $logs/build.log)"
     exit 1
 fi
+# ⟨TLS-524⟩ The build is whole: a run stopped in a phase no longer costs the next one a full
+# build. The folder stays held, and phase_fresh notes any build a phase still makes.
+# A failed build keeps its record on purpose: cargo ends with its ordinary error code too when
+# a compiler under it was killed, and then a file may be half written.
+heal_done
 # ⟨TLS-232⟩ The listing, the context and every phase's inputs, once.
 pass_prepare
 pass_report_start
@@ -3224,6 +3261,7 @@ ir_cache_phase() {
             echo "cdo-gate: IR cache: the warm-up build failed (exit $rc)"
             return "$rc"
         fi
+        phase_fresh output_cdo_impact || return 1
     fi
     ALSEM_IR_CACHE=on ALSEM_IR_CACHE_DIR="$logs/ir" ALSEM_IR_CACHE_REPORT="$rep" "$@" || rc=$?
     verdict=$("$repo/scripts/ir-cache-report-check" --rule "$rule" "$rep") || {
@@ -3349,6 +3387,7 @@ lib_tests() {
         echo "cdo-gate: lib_cdo: the long-test run found $seen of ${#lib_long_tests[@]} tests by name (exit $first): a renamed long test (update lib_long_tests in scripts/cdo-gate), or the run died before its result line"
         first=1
     fi
+    phase_fresh lib_cdo || return 1
     "${lane2_nice[@]}" "${lane2_pin[@]}" \
         cargo test "${profile[@]}" -p al-sem --lib cdo -- "${skips[@]}" \
         --test-threads="$lib_threads"

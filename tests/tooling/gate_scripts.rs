@@ -322,6 +322,29 @@ fn cdo_gate_only_runs_and_judges_just_its_subset() {
         ),
         "{text}"
     );
+    // ⟨TLS-524⟩ In a small container the steps that the gate really builds in, in order.
+    let small = tempfile::tempdir().unwrap();
+    std::fs::write(small.path().join("memory.max"), "20401094656\n").unwrap();
+    let out = crate::clean_env::command("bash")
+        .args([gate, "--only", "harness,output,lib", "--dry-run"])
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
+        .env("CDO_GATE_CGROUP", small.path())
+        .output()
+        .expect("spawn bash scripts/cdo-gate");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let steps: Vec<&str> = (text.lines())
+        .filter_map(|l| l.strip_prefix("cdo-gate:   build: "))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "cargo test --profile cdo --no-run -p al-sem --test l4_summary_differential",
+            "CARGO_BUILD_JOBS=1 cargo test --profile cdo --no-run --test program_resolve_harness \
+             --test cli -p al-sem",
+            "cargo test --profile cdo --no-run -p al-sem --lib",
+        ],
+        "{text}"
+    );
     // Every phase name builds the target its phase runs (sol r1): `lib` the
     // lib (`-p al-sem --lib`, as `lib_tests`' cargo calls), `output` the cli.
     // `output` and `impact` share a target, built once (TLS-446).
@@ -1961,7 +1984,8 @@ fn timed_scripts_stop_before_slot_and_build_off_x86_64() {
 /// and the run is no longer the subset it claims; start `memory_sampler` only
 /// outside a subset -> `SAMPLED=no`; TLS-74: `gate_tree_rss` without its
 /// `engines=N` field, or counting nothing (`engines=0` written as is) -> no
-/// sample line matches -> `SAMPLED=no`.
+/// sample line matches -> `SAMPLED=no`; TLS-524: no `heal_done` after the build -> the test
+/// runs are NOTED; `phase_fresh` without its record -> the phases' builds are not.
 #[cfg(unix)]
 #[test]
 fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
@@ -1987,7 +2011,8 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
                  if grep -qsE '^[0-9]+ [0-9]+ [0-9]+ engines=[1-9][0-9]*' \"$CARGO_TARGET_DIR\"/cdo-gate-logs/*/memory.timeline; then s=' SAMPLED=yes'; break; fi\n\
                  sleep 0.1; i=$((i + 1)); done; kill $a 2>/dev/null; else s=''; fi ;;\n\
              esac\n\
-             echo \"ENFORCE=$ENFORCE_CDO_WS$s IR=$ALSEM_IR_CACHE $*\" >> '{}'\n\
+             n=''; [ -z \"$(ls \"$CARGO_TARGET_DIR/cdo/.heal-inflight\" 2>/dev/null)\" ] || n=' NOTED'\n\
+             echo \"ENFORCE=$ENFORCE_CDO_WS$s$n IR=$ALSEM_IR_CACHE $*\" >> '{}'\n\
              if [ -n \"$ALSEM_IR_CACHE_REPORT\" ]; then\n\
                echo '{{\"event\":\"start\",\"pid\":7}}' >> \"$ALSEM_IR_CACHE_REPORT\"\n\
                echo '{{\"event\":\"end\",\"pid\":7,\"counters\":{{\"eligible_files\":3,\"published_packages\":1}}}}' >> \"$ALSEM_IR_CACHE_REPORT\"\n\
@@ -2048,21 +2073,29 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
     let calls = std::fs::read_to_string(&calls).unwrap();
     let lines: Vec<&str> = calls.lines().collect();
     let s = if sampler { " SAMPLED=yes" } else { "" };
+    let build =
+        |targets: &str| format!("ENFORCE=1 NOTED IR=off test --profile cdo --no-run {targets}");
     assert_eq!(
         lines,
         [
             // ENG-110: the IR cache on for output_cdo only; the others keep the
             // test's own (cargo `[env]`) off.
-            "ENFORCE=1 IR=off test --profile cdo --no-run --test program_resolve_harness \
-             --test l4_summary_differential --test lsp --test cli"
-                .to_string(),
+            // ⟨TLS-524⟩ NOTED: cargo ran under an in-flight record, so a kill there resets the
+            // folder. Every call that may build has one, no test run does.
+            build(
+                "--test program_resolve_harness --test l4_summary_differential --test lsp --test cli"
+            ),
+            build("--test program_resolve_harness"),
             format!(
                 "ENFORCE=1{s} IR=off test --profile cdo --test program_resolve_harness -- --test-threads=4"
             ),
+            build("--test l4_summary_differential"),
             format!("ENFORCE=1{s} IR=off test --profile cdo --test l4_summary_differential"),
+            build("--test lsp"),
             format!(
                 "ENFORCE=1{s} IR=off test --profile cdo --test lsp -- program_graph:: snapshot_robustness::"
             ),
+            build("--test cli"),
             format!(
                 "ENFORCE=1{s} IR=on test --profile cdo --test cli output_cdo:: -- --skip output_cdo::cdo_impact"
             ),
@@ -2089,7 +2122,7 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
     // TLS-60: the gate held the CDO slot through every cargo call, as another
     // session saw it (mutation: cdo-gate without its acquire -> `free`).
     let seen = std::fs::read_to_string(stub.path().join("slot-seen")).unwrap();
-    assert_eq!(seen.lines().count(), 5, "{seen}");
+    assert_eq!(seen.lines().count(), 9, "{seen}");
     for line in seen.lines() {
         assert!(
             line.starts_with("held by cdo-gate (cdo-gate --only harness,l4,lsp,output) since "),
@@ -7353,6 +7386,8 @@ fn lib_cdo_fails_when_a_long_test_is_not_found_by_name() {
             .arg("-c")
             .arg(concat!(
                 "logs=\"$1\"; profile=(); lane2_nice=(); lane2_pin=(); lib_threads=2; ",
+                // The build check before the second run (⟨TLS-524⟩, tested in skip_proven.rs).
+                "phase_fresh() { :; }; ",
                 "source <(sed -n '/^lib_long_tests=(/,/^)/p; /^lib_tests()/,/^}/p' \"$2\"); ",
                 "lib_tests"
             ))
