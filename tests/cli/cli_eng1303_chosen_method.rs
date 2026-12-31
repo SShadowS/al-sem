@@ -246,11 +246,11 @@ const YARD: &[Row] = &[
         "(Radio: Interface \"Crane Radio\") begin Radio.Send(\"Crane Move\"::Lift); end;",
         "Get",
     ),
-    // `Title` isn't known, so either `Pick` may be meant: no rule follows such a call.
+    // `Title` isn't known, so either `Pick` may be meant: not judged, and never "Get" for its 1 (ENG-704).
     (
         "ByOverload",
         "() var Card: Record \"Crane Card\"; begin Pick(1, Card.Title); end;",
-        "",
+        "Get? Put?",
     ),
     // A task runs later, in a session of its own.
     (

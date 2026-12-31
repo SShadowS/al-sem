@@ -795,6 +795,18 @@ impl ResolvedCalls {
     }
 }
 
+/// ENG-704: a call of which it is not decided which of several routines it runs ([`OpenChoice::Other`]):
+/// neither one whose arguments the build decides, nor one behind an interface.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UndecidedCall {
+    pub from: Box<str>,
+    /// Its call site id.
+    pub site: Box<str>,
+    /// The candidates that the model holds, never none. One alone: the other is a method of the platform, or
+    /// in no loaded app.
+    pub ids: Vec<Box<str>>,
+}
+
 /// ENG-137: the call sites the resolver classified as platform methods: a
 /// `Resolution::Builtin` edge and no edge with a target (a site some edge
 /// gives a routine may run that routine, so its name decides nothing). The one
@@ -812,6 +824,8 @@ pub struct PlatformSites {
     chosen: Vec<(Box<str>, Vec<Box<str>>)>,
     /// ENG-1227: whether each of `chosen`, in its order, is a table event.
     chosen_events: Vec<bool>,
+    /// ENG-704: [`Self::undecided`].
+    undecided: Vec<UndecidedCall>,
     /// ENG-1227: [`Self::only_opened`], by caller and callee.
     opened: std::collections::BTreeSet<(String, String)>,
     /// ENG-1227: [`Self::opened_subscribers`], by operation.
@@ -887,6 +901,7 @@ impl PlatformSites {
         let mut of_several = crate::fxhash::FxHashSet::default();
         let mut chosen = Vec::new();
         let mut chosen_events = Vec::new();
+        let mut undecided = Vec::new();
         for e in edges.clone() {
             match &e.target {
                 CallTarget::OneOf {
@@ -900,11 +915,18 @@ impl PlatformSites {
                     chosen_events.push(e.dispatch_kind == DispatchKind::TableEvent);
                 }
                 CallTarget::OneOf {
+                    ids,
                     why: OpenChoice::Other,
-                    ..
+                } => {
+                    if !ids.is_empty() {
+                        undecided.push(UndecidedCall {
+                            from: Box::from(e.from.as_str()),
+                            site: Box::from(e.callsite_id.as_str()),
+                            ids: ids.iter().map(|id| Box::from(id.as_str())).collect(),
+                        });
+                    }
                 }
-                | CallTarget::One(_)
-                | CallTarget::NotKnown => {}
+                CallTarget::One(_) | CallTarget::NotKnown => {}
             }
         }
         let platform = edges
@@ -920,6 +942,7 @@ impl PlatformSites {
             of_several,
             chosen,
             chosen_events,
+            undecided,
             opened: Default::default(),
             opened_events: Default::default(),
             shared_enums: Default::default(),
@@ -937,6 +960,11 @@ impl PlatformSites {
     /// ENG-1227: for each of [`Self::chosen`], in its order, whether a table event runs it, not a call.
     pub fn chosen_events(&self) -> &[bool] {
         &self.chosen_events
+    }
+
+    /// ENG-704: each [`UndecidedCall`], in every app.
+    pub fn undecided(&self) -> &[UndecidedCall] {
+        &self.undecided
     }
 
     /// Whether `site` (a call site id) is a platform method.
@@ -967,9 +995,12 @@ impl PlatformSites {
         })
     }
 
-    /// What [`Self::only_opened`] and [`Self::opened_subscribers`] answer from (for the same view).
+    /// What [`Self::only_opened`], [`Self::opened_subscribers`] and [`Self::undecided`] answer from (for the
+    /// same view).
     pub fn all_opened(&self) -> impl std::fmt::Debug + use<> {
-        (self.opened.clone(), self.opened_events.clone())
+        let mut undecided = self.undecided.clone();
+        undecided.sort_unstable();
+        (self.opened.clone(), self.opened_events.clone(), undecided)
     }
 }
 

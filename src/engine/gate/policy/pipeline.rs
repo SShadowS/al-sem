@@ -27,7 +27,7 @@ use crate::engine::gate::policy::format_policy::{
     format_policy_human, format_policy_json, format_policy_sarif,
 };
 use crate::engine::gate::policy::policy_engine::{
-    PolicyDiagnostic, PolicyModel, PolicyRunResult, overloads_by_build, routines_with_facts_read,
+    PolicyDiagnostic, PolicyModel, PolicyRunResult, possible_overloads, routines_with_facts_read,
     run_policy_engine,
 };
 use crate::engine::gate::policy::policy_loader::{
@@ -305,7 +305,7 @@ impl Job for PolicyJob<'_> {
                 Some(p) => raw_only_for(
                     plan,
                     routines_with_facts_read(cx.model(), p),
-                    overloads_by_build(cx.model()),
+                    possible_overloads(cx.model()),
                 ),
                 None => plan,
             },
@@ -410,6 +410,7 @@ impl PolicyJob<'_> {
         let view = cx.view();
         let resolved = view.model();
         let target = view.target();
+        let dependencies = target.dependencies();
 
         // Run the engine (runPolicy wrapper: disabled → empty result, version 0).
         let result: PolicyRunResult = match &self.policy {
@@ -447,7 +448,12 @@ impl PolicyJob<'_> {
                     view.raw(),
                 )
                 .with_configured(&resolved.calls.configured)
-                .with_calls(&resolved.calls.platform_sites, &det.cone);
+                .with_calls(
+                    &resolved.calls.platform_sites,
+                    &det.cone,
+                    &ws.routines,
+                    &dependencies.apps,
+                );
                 let model = if policy.has_pins() {
                     model.with_pins(view.rules())
                 } else {
@@ -496,7 +502,6 @@ impl PolicyJob<'_> {
                 }
             }
         };
-        let dependencies = target.dependencies();
         // The rule engine was the last reader of `det` and the raw facts.
         cx.release_all_but(&[]);
 
