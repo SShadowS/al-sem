@@ -39,17 +39,35 @@ impl Fixture {
             "# owners\nOWN\nNorthwind Traders\n",
         );
         write(&root.join("privacy/files.txt"), "TeapotCosy.Codeunit.al\n");
-        // paths.txt names the same folders the settings do (its own test unsets them).
+        write(
+            &root.join("privacy/names.txt"),
+            "# names\nBroom Depth\nSoap Dish\n",
+        );
+        // paths.txt and released.txt name the same folders the settings do (their own test
+        // unsets them).
         write(
             &root.join("privacy/paths.txt"),
             &format!(
                 "private={}\nprivate={}\npublic={}\ncheckout=Old.Support/Cloud\ncheckout=Git/OWN/\n",
                 root.join("do1").display(),
                 root.join("do2").display(),
-                root.join("cdo").display()
+                root.join("snapshot").display()
             ),
         );
-        // Two private roots; the released snapshot has the first object only.
+        write(
+            &root.join("privacy/released.txt"),
+            &format!(
+                "{}\n{}\n",
+                root.join("cdo").display(),
+                root.join("cdo2").display()
+            ),
+        );
+        // Two private roots, the released snapshot and two releases; the snapshot and the first
+        // release have the first object only.
+        write(
+            &root.join("snapshot/Snapshot.Codeunit.al"),
+            "codeunit 50100 \"Released Posting\"\n{\n}\n",
+        );
         write(
             &root.join("do1/src/Sales/Posting.Codeunit.al"),
             &format!(
@@ -67,6 +85,10 @@ impl Fixture {
         write(
             &root.join("cdo/Shown Card.Page.al"),
             "page 50101 Shown\n{\n}\n",
+        );
+        write(
+            &root.join("cdo2/Rack.Page.al"),
+            "page 7654322 \"Saucer Rack\"\n{\n    procedure RinseOldCup()\n}\n",
         );
         write(&repo.join("README.txt"), "start\n");
         crate::git::run(&repo, &["init", "-q", "-b", "master"]);
@@ -107,6 +129,12 @@ impl Fixture {
             self.root.join("do1").display(),
             self.root.join("do2").display()
         );
+        let releases = format!(
+            "{}:{}:{}",
+            self.root.join("snapshot").display(),
+            self.root.join("cdo").display(),
+            self.root.join("cdo2").display()
+        );
         let mut cmd = crate::clean_env::command("python3");
         cmd.arg(SCAN)
             .args(args)
@@ -114,7 +142,7 @@ impl Fixture {
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("ALSEM_PRIVACY_DIR", self.root.join("privacy"))
             .env("ALSEM_PRIVACY_DO", do_roots)
-            .env("ALSEM_PRIVACY_CDO", self.root.join("cdo"));
+            .env("ALSEM_PRIVACY_CDO", releases);
         // An empty value unsets the setting.
         for (k, v) in env {
             if v.is_empty() {
@@ -585,16 +613,18 @@ fn an_option_list_of_the_private_source_is_a_hit() {
             "table 50301 Wood\n{\n    OptionMembers = \" \",Oak,\n        Birch,Elm;\n    \
              OptionCaption = ' ,Oaken,Birchen';\n}\n",
         );
-        // The released snapshot is private source too: its lists are no exception.
-        write(
-            &f.root.join("cdo/Paint.Codeunit.al"),
-            "codeunit 50300 Paint\n{\n    procedure P(Shade: Option Teal,\"Deep Rust\")\n}\n",
-        );
-        // Declares the objects as released, so no hit is a `name` hit.
-        write(
-            &f.root.join("cdo/Wood.Table.al"),
-            "table 50301 Wood\n{\n}\n",
-        );
+        // The released snapshot is private source too: its lists are no exception. It and a release
+        // declare the objects, so no hit is a `name` hit.
+        for released in ["snapshot", "cdo"] {
+            write(
+                &f.root.join(released).join("Paint.Codeunit.al"),
+                "codeunit 50300 Paint\n{\n    procedure P(Shade: Option Teal,\"Deep Rust\")\n}\n",
+            );
+            write(
+                &f.root.join(released).join("Wood.Table.al"),
+                "table 50301 Wood\n{\n}\n",
+            );
+        }
         write(
             &f.root.join("ms/src/Doc.Table.al"),
             "table 1 Doc\n{\n    var State: Option Draft,\"Signed Off\";\n}\n",
@@ -1144,6 +1174,7 @@ fn names_numbers_and_the_two_lists_in_a_text() {
          page 7654329 \"Tea Tray Rack\"\n{\n}\n\
          page 7654330 \"Egg Timer\"\n{\n}\n\
          table 7654331 CakeTin\n{\n}\n\
+         table 7654334 PieDish\n{\n}\n\
          table 7654332 \"Jam Jar\"\n{\n}\n\
          page 7654321 \"Kettle Page\"\n{\n}\n\
          page 7654322 \"Saucer Rack\"\n{\n}\n\
@@ -1151,20 +1182,57 @@ fn names_numbers_and_the_two_lists_in_a_text() {
          table 7654323 Samovar\n{\n}\n\
          table 7654324 \"Napkin Ring\"\n{\n}\n\
          table 7654325 \"Sugar Bowl\"\n{\n}\n\
-         table 51234 \"Cake Stand\"\n{\n}\n",
+         table 51234 \"Cake Stand\"\n{\n}\n\
+         table 7654335 \"Milk Jug\"\n{\n}\n\
+         codeunit 7654336 Whisk\n{\n    procedure DryWetSpoonNow()\n}\n\
+         table 7654337 \"Oven Glove\"\n{\n}\n\
+         codeunit 7654338 \"Cup Hook\"\n{\n}\n\
+         table 7654339 \"Towel Hook\"\n{\n}\n\
+         pageextension 7654340 \"Rack Hook\" extends \"Item Card\"\n{\n}\n\
+         table 7654341 \"Bread Bin\"\n{\n    procedure HangCupsUp()\n}\n\
+         table 7654342 \"Grødske\"\n{\n}\n",
     );
     write(&f.root.join("do2/Ladle.Codeunit.al"), "// no object\n");
-    // The released app calls two of the procedures and uses two of the objects and a number, and
-    // has a variable spelled like a third object; Microsoft's source has another procedure and two of the pages.
+    // The snapshot shows all of these, and one number; the others below it does not.
+    write(
+        &f.root.join("snapshot/All.Codeunit.al"),
+        "codeunit 50103 All\n{\n    var A: Page \"Saucer Rack\"; B: Record \"Jam Jar\"; C: Record CakeTin; D: Page \"Grød Skål\";\n    \
+         E: Record \"Køkkenbord\"; F: Record \"Samovar\"; G: Record \"Spoon Rest\"; SpoonRest, Whisk: Integer;\n    \
+         H: Page \"Kettle Page\"; I: Page \"Egg Timer\"; J: Record PieDish; K: Record \"Soap Dish\";\n    \
+         L: Codeunit \"Cup Hook\"; M: Record \"Towel Hook\"; N: Page \"Rack Hook\";\n    \
+         begin RinseOldCup(); \"Stir The Cup\"(); BoilKettleTwice(); rinseSmallPlate(); Grødske(); Open(7654332, 'a7654333b'); end;\n}\n\
+         table 50105 \"Bread Bin\"\n{\n}\ntable 50106 HangCupsUpØst\n{\n}\n",
+    );
+    // ⟨TLS-523⟩ One release calls two of the procedures and uses two of the objects and a number:
+    // that makes no name public, nor does a permission list, a property's value on a line of its
+    // own, a variable, a comment or a text string. The other declares some, but `Whisk` as a
+    // procedure only, and uses two more: as a return type on a line of its own, and in a text over
+    // several lines. Microsoft's source has another procedure, two of the pages, three tables, and
+    // three names only as words of a comment (`TestKettlePageOpen` below: no name of theirs written
+    // together either).
+    write(
+        &f.root.join("cdo2/More.Codeunit.al"),
+        "codeunit 50104 More\n{\n    procedure Whisk()\n    procedure Grødske()\n    procedure HangCupsUp()\n    procedure DryWetSpoonNow()\n    \
+         procedure Hang(A: Integer):\n        Codeunit \"Cup Hook\"\n    var\n        T: Text;\n    begin\n        \
+         T := @'it''s\ntable 7654339 \"Towel Hook\"\n{\n';\n    end;\n}\n\
+         table 7654337 \"Oven Glove\"\n{\n}\n\
+         pageextension 7654340 \"Rack Hook\"\n    extends \"Item Card\"\n{\n}\n",
+    );
     write(
         &f.root.join("cdo/Uses.Codeunit.al"),
-        "codeunit 50102 Uses\n{\n    var S: Page \"Saucer Rack\"; // no samovar, no køkkenbord\n    \
-         T: Record CakeTin; SpoonRest: Integer;\n    begin S.RinseOldCup(); S.\"Stir The Cup\"(); Open(7654332); end;\n}\n",
+        "codeunit 50102 Uses\n{\n    Permissions =\n        table \"Jam Jar\" = R,\n        table CakeTin = R;\n    \
+         RunObject =\n        page \"Grød Skål\";\n    \
+         var S: Page \"Saucer Rack\"; Samovar, SpoonRest: Integer;\n    \
+         // procedure BoilKettleTwice()\n/*\ntable 7654326 \"Køkkenbord\"\n*/\n    \
+         begin S.RinseOldCup(); S.\"Stir The Cup\"(); Open(7654332);\n    \
+         Message('procedure rinseSmallPlate()', 'a7654333b'); end;\n}\n",
     );
     write(
         &f.root.join("ms/Cups.Codeunit.al"),
         "codeunit 9 Cups\n{\n    procedure StackCupsHigh()\n}\n\
-         page 9 \"Tea Tray Rack\"\n{\n}\npage 10 \"Egg Timer\"\n{\n}\n",
+         page 9 \"Tea Tray Rack\"\n{\n}\npage 10 \"Egg Timer\"\n{\n}\n\
+         // a samovar and a kettle page, warm the pot\ntable 11 \"Soap Dish\"\n{\n}\ntable 12 PieDish\n{\n}\n\
+         table 13 \"Milk Jug\"\n{\n}\n",
     );
     let paths = std::fs::read_to_string(f.root.join("privacy/paths.txt")).unwrap();
     write(
@@ -1201,7 +1269,7 @@ fn names_numbers_and_the_two_lists_in_a_text() {
         // Longer, two words (any letter is one), released, Microsoft's, let through.
         ("it calls BoilKettleTwiceMore", ""),
         ("it calls SmørBrød", ""),
-        ("it calls \"Stir The Cup\"()", ""),
+        ("it calls \"Stir The Cup\"()", "procedure"), // a release only calls it
         ("it calls PourTea", ""),
         ("it calls RinseOldCup", ""),
         ("it calls StackCupsHigh", ""),
@@ -1216,9 +1284,9 @@ fn names_numbers_and_the_two_lists_in_a_text() {
         ("fn opens_kettle_page()", "name"),
         ("the kettlepage", "name"),
         ("OldKettlePages", ""),
-        // The longest of them; and one the released app spells so for something else.
+        // The longest of them; and one a release has a variable of.
         ("the UnreleasedLedger", "name"),
-        ("let SpoonRest = 1", ""),
+        ("let SpoonRest = 1", "name"),
         ("the Spoon Rest table", "name"),
         ("the SaucerRack and the Saucer Rack", ""),
         ("the NapkinRing", ""),
@@ -1226,8 +1294,42 @@ fn names_numbers_and_the_two_lists_in_a_text() {
         // Two private names in one spelling, one of them Microsoft's; and Microsoft's alone.
         ("the TeaTrayRack", "name"),
         ("the EggTimer", ""),
-        ("the CakeTin table", ""),
-        // One word: whole, and never inside another name. A comment's word there is no use.
+        ("the Egg Timer", ""),
+        ("the PieDish table", ""),
+        ("the Kettle Page there", "name"), // a comment's words
+        // The snapshot and a release only use it: its number is private too.
+        ("the CakeTin table", "name"),
+        ("table 7654331", "number"),
+        ("the Jam Jar table", "name"),
+        // Microsoft's, but the snapshot does not show it: a hit, except written together.
+        ("the Milk Jug there", "name"),
+        ("the MilkJug there", ""),
+        // One word (any letter is one) without quotes in the snapshot, where it may be anything:
+        // that a release declares a procedure of this name does not help.
+        ("the Whisk codeunit", "name"),
+        ("the Grødske table", "name"),
+        // The snapshot itself declares it, and no release does: the object and its number.
+        ("the Bread Bin table", "name"),
+        ("table 7654341", "number"),
+        // Its table `HangCupsUpØst` is cut off before the last word here, and shows no such procedure.
+        ("it calls HangCupsUp", "procedure"),
+        // The first name on the line is public, the second is not.
+        ("the Egg Timer and the Jam Jar", "name"),
+        // Declared by a release, and not in the snapshot: an object, its number, a procedure.
+        ("the Oven Glove table", "name"),
+        ("the OvenGlove", "name"),
+        ("table 7654337", "number"),
+        ("it calls DryWetSpoonNow", "procedure"),
+        // A wrapped return type and a text over several lines declare nothing; `extends` on the
+        // next line does.
+        ("the Cup Hook codeunit", "name"),
+        ("the Towel Hook table", "name"),
+        ("the Rack Hook page", ""),
+        // names.txt: a name of any kind, less one that is Microsoft's and in the snapshot.
+        ("the Broom Depth field", "name"),
+        ("set BroomDepth", "name"),
+        ("the Soap Dish and the SoapDish", ""),
+        // One word: whole, and never inside another name. A comment's word is nobody's object.
         ("the Samovar table", "name"),
         ("the Køkkenbord table", "name"),
         ("TestSamovarOpen", ""),
@@ -1242,6 +1344,7 @@ fn names_numbers_and_the_two_lists_in_a_text() {
         ("table 51234", ""),
         ("table 7654325", ""),
         ("table 7654332", ""),
+        ("table 7654333", "number"), // a release has it only inside a longer word
         ("see src/TeapotCosy.Codeunit.al:7", "path"),
         ("see TeapotLid.Codeunit.al:7", ""),
         ("see SugarTongs.Codeunit.al:7 and Uses.Codeunit.al:7", ""),
@@ -1306,7 +1409,7 @@ fn names_numbers_and_the_two_lists_in_a_text() {
     write(&head, "fix OWN counts");
     write(
         &body,
-        "12 findings moved\n\nthe Kettle Lid\nMgt. codeunit\n",
+        "12 findings moved\n\nthe Kettle Lid\nMgt. codeunit\n\nan Egg\nTimer and a Milk\nJug\n",
     );
     let (head, body) = (head.to_str().unwrap(), body.to_str().unwrap());
     let (code, out) = f.run(&["--text", head, body], &[]);
@@ -1314,9 +1417,11 @@ fn names_numbers_and_the_two_lists_in_a_text() {
     for hit in [
         format!("{body}:1: count ("),
         format!("{body}:4: name (wrapped"),
+        format!("{body}:8: name (wrapped"), // Microsoft's, but not in the snapshot
     ] {
         assert!(out.contains(&hit), "{hit}: {out}");
     }
+    assert!(!out.contains(&format!("{body}:7: ")), "{out}"); // Microsoft's, and in it
 
     // Both private names behind one spelling count, in whatever order Python's sets give them.
     let rack = f.root.join("rack.md");
@@ -1376,7 +1481,21 @@ fn it_refuses_what_it_cannot_judge() {
         write(&d.join("owners.txt"), "OWN\n");
     }
     write(&empty_files.join("files.txt"), "# none\n");
+    let no_names = f.root.join("p-no-names");
+    write(&no_names.join("partners.txt"), "");
+    write(&no_names.join("owners.txt"), "OWN\n");
+    write(&no_names.join("files.txt"), "Dep.Codeunit.al\n");
+    let empty_names = f.root.join("p-empty-names");
+    write(&empty_names.join("partners.txt"), "");
+    write(&empty_names.join("owners.txt"), "OWN\n");
+    write(&empty_names.join("files.txt"), "Dep.Codeunit.al\n");
+    write(&empty_names.join("names.txt"), "# none\n");
     for (env, why) in [
+        (("ALSEM_PRIVACY_DIR", no_names), "no name list"),
+        (
+            ("ALSEM_PRIVACY_DIR", empty_names),
+            "names.txt names nothing",
+        ),
         (
             ("ALSEM_PRIVACY_DIR", f.root.join("nowhere")),
             "no partner list",
@@ -1410,6 +1529,37 @@ fn it_refuses_what_it_cannot_judge() {
         assert!(text.contains(why), "{env:?}: {text}");
         assert!(text.contains("nothing may be pushed"), "{env:?}: {text}");
     }
+    // ⟨TLS-523⟩ A release that is missing or a relative path; the repository or a private root, a
+    // folder in one, or one above them.
+    write(&inside.join("A.Codeunit.al"), "codeunit 1 A\n{\n}\n");
+    let missing = f.root.join("nowhere");
+    for (release, why) in [
+        (missing.as_path(), "no release folder"),
+        (Path::new("../cdo"), "is a relative path"),
+        (f.repo.as_path(), "holds, or lies in,"),
+        (inside.as_path(), "holds, or lies in,"),
+        (f.root.join("do1").as_path(), "holds, or lies in,"),
+        (f.root.join("do1/src").as_path(), "holds, or lies in,"),
+        (f.root.as_path(), "holds, or lies in,"),
+    ] {
+        let folders = format!(
+            "{}:{}",
+            f.root.join("snapshot").display(),
+            release.display()
+        );
+        let (code, text) = f.scan(&[("ALSEM_PRIVACY_CDO", &folders)]);
+        assert_eq!(code, Some(2), "{release:?}: {text}");
+        assert!(text.contains(why), "{release:?}: {text}");
+    }
+    // An entry with quotes would match only a text that has them too.
+    write(
+        &f.root.join("privacy/names.txt"),
+        "Soap Dish\n\"Broom Depth\"\n",
+    );
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("names.txt entry 2"), "{text}");
+    assert!(!text.contains("Broom"), "{text}");
 }
 
 /// With the settings unset the folders come from paths.txt, and DO_WS adds a private
@@ -1428,7 +1578,7 @@ fn paths_txt_and_do_ws_name_the_private_roots() {
         &format!(
             "private={}\npublic={}\ncheckout=Git/OWN/\n",
             f.root.join("do1").display(),
-            f.root.join("cdo").display()
+            f.root.join("snapshot").display()
         ),
     );
     let (code, text) = f.scan(&unset);
@@ -1438,6 +1588,37 @@ fn paths_txt_and_do_ws_name_the_private_roots() {
     let (code, text) = f.scan(&[unset[0], unset[1], ("DO_WS", do2.to_str().unwrap())]);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains(": name ("), "{text}");
+    // released.txt names the releases, every one of them: a file name of the second is a hit.
+    f.commit(&[("n.md", b"see Rack.Page.al:7\n")], "c");
+    let (code, text) = f.scan(&unset);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains(": path ("), "{text}");
+    // It names nothing, or is missing: refused.
+    write(&f.root.join("privacy/released.txt"), "# none\n");
+    let (code, text) = f.scan(&unset);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("released.txt names nothing"), "{text}");
+    std::fs::remove_file(f.root.join("privacy/released.txt")).unwrap();
+    let (code, text) = f.scan(&unset);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("no list of releases"), "{text}");
+    // Either new list in another encoding, or a folder in its place: refused, never read as empty.
+    for name in ["released.txt", "names.txt"] {
+        let list = f.root.join("privacy").join(name);
+        let good = std::fs::read(&list)
+            .unwrap_or_else(|_| format!("{}\n", f.root.join("cdo").display()).into_bytes());
+        std::fs::write(&list, b"Broom D\xe9pth\n").unwrap();
+        let (code, text) = f.scan(&unset);
+        assert_eq!(code, Some(2), "{name}: {text}");
+        assert!(text.contains(&format!("{name} is not UTF-8")), "{text}");
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        let (code, text) = f.scan(&unset);
+        assert_eq!(code, Some(2), "{name}: {text}");
+        assert!(text.contains("nothing may be pushed"), "{text}");
+        std::fs::remove_dir(&list).unwrap();
+        std::fs::write(&list, good).unwrap();
+    }
     // No public= line: refused.
     write(
         &f.root.join("privacy/paths.txt"),

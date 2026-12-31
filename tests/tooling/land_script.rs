@@ -470,6 +470,7 @@ fn repo() -> Repo {
     std::fs::write(r.root.join("privacy/partners.txt"), "# none\n").unwrap();
     std::fs::write(r.root.join("privacy/owners.txt"), "OWN\n").unwrap();
     std::fs::write(r.root.join("privacy/files.txt"), "Dep.Codeunit.al\n").unwrap();
+    std::fs::write(r.root.join("privacy/names.txt"), "Broom Depth\n").unwrap();
     for (d, extra) in [
         ("private-do", "codeunit 50101 \"Unreleased Helper\" { }\n"),
         ("private-cdo", ""),
