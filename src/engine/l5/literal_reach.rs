@@ -6566,10 +6566,14 @@ impl<'a> LiteralReach<'a> {
             }
             return false;
         }
+        // An HTTP call names its call site only (ENG-1331: by its kind, one call that runs kept
+        // every other in the list). The other kinds with no operation: ENG-1332.
+        let site = (e.evidence_operation_id.as_deref())
+            .or_else(|| e.evidence_callsite_id.as_deref().filter(|_| kind == "HTTP"));
         if per_site.contains(&kind)
-            && let Some(op) = e.evidence_operation_id.as_deref()
+            && let Some(site) = site
         {
-            return self.op_dead(reached, op, keep);
+            return self.op_dead(reached, site, keep);
         }
         let resource = e
             .detail
