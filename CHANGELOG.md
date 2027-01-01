@@ -1682,6 +1682,7 @@ All of these are in 3.1.0 too.
 - **A wrong `no`, not in 3.1.0:** where an `#if` splits the whole rest of a method and only one arm holds the
   guard, a write in the other arm counted as done to a temporary record, and where an `#if` splits a later
   block, so did a write in the guard's own `Error`. Both say `yes` again.
+- `alsem impact` builds its stored data again once (`SUMMARY_SCHEMA`).
 
 ### Fixed (ENG-1090: a routine that exits unless its record is temporary)
 
