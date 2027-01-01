@@ -691,6 +691,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
         }
 
         let by_method = asks_the_method(rule);
+        let by_way = rule.asks_the_way();
         for routine in &sorted_routines {
             summary.routines_evaluated += 1;
 
@@ -736,7 +737,11 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             // counts too (the plan asked for it: `code_and_arms` panics when it did not).
             // `select_facts` gives a `facts: direct` rule neither of the two.
             let arms = raw.and_then(|_| model.raw.code_and_arms().arms.get(routine.id.as_str()));
-            let mut facts = select_facts(rule, direct, raw.into_iter().chain(arms));
+            // ENG-1370: such a rule is asked once per first step: `when` holds for at least one of
+            // them, `except` only lets a procedure pass where it holds for each.
+            let ways = by_way.then(|| model.raw.other_ways(&routine.id));
+            let ways = ways.into_iter().flatten();
+            let mut facts = select_facts(rule, direct, raw.into_iter().chain(arms).chain(ways));
             sort_facts(&mut facts);
 
             let mut matched_facts: Vec<FactRef<'_>> = Vec::new();
@@ -1154,14 +1159,7 @@ pub(super) const MAY_SEND: &str = "may send ";
 /// Whether `rule` asks for the HTTP method. One that doesn't ("any HTTP") gets no word about it: of
 /// `if Push then Client.Post(..) else Client.Get(..)` neither method is certain, but a request is.
 fn asks_the_method(rule: &Rule) -> bool {
-    fn names(p: &Predicate) -> bool {
-        match p {
-            Predicate::Field { field, .. } => field == "capability.resource.http.method",
-            Predicate::All { children } | Predicate::Any { children } => children.iter().any(names),
-            Predicate::Not { child } => names(child),
-        }
-    }
-    names(&rule.when) || rule.except.as_ref().is_some_and(names)
+    rule.names("capability.resource.http.method")
 }
 
 /// The methods of the HTTP calls in `facts`; another fact has none.

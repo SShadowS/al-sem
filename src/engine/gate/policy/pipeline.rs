@@ -34,10 +34,10 @@ use crate::engine::gate::policy::policy_loader::{
     BUNDLED_DEFAULT_POLICY_YAML, LoadResult, load_policy_from_file, load_policy_from_input,
     load_policy_from_string,
 };
-use crate::engine::gate::policy::policy_types::{NotJudged, PolicyDoc, predicate_to_json};
+use crate::engine::gate::policy::policy_types::{NotJudged, PolicyDoc, Rule, predicate_to_json};
 use crate::engine::gate::run::{analyzer_diagnostics_of_view, diagnostic_lines};
 use crate::engine::l5::detectors::default_detectors;
-use crate::engine::session::{Cell, policy_plan, raw_only_for};
+use crate::engine::session::{Cell, policy_plan, raw_only_for, with_ways};
 use crate::program::inputs::{PolicyOrigin, PolicyRequest, RequestInputs};
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::workspace::ModelRoutine;
@@ -299,7 +299,10 @@ impl Job for PolicyJob<'_> {
     }
 
     fn resolve(&self, _: SideIx, cx: &ResolveCx<'_>) -> Result<PlanPart, JobFailure> {
-        let plan = policy_plan(default_detectors(), self.policy.is_some(), self.pins());
+        let mut plan = policy_plan(default_detectors(), self.policy.is_some(), self.pins());
+        if (self.policy.iter().flat_map(|p| &p.rules)).any(Rule::asks_the_way) {
+            plan = with_ways(plan);
+        }
         Ok(PlanPart {
             plan: match &self.policy {
                 Some(p) => raw_only_for(

@@ -342,6 +342,9 @@ line says so where it was not asked, or where it answered right.
 - **New since 3.1.0:** a call of which the build chooses the overload, or of which alsem can't decide which procedure it
   runs (ENG-704), also counts where it never runs, such as after an `exit`. With `fail-closed`, also when the rule names no `onUnknown`, the routine gets a finding where it passed before
   (ENG-1275).
+- For a procedure that calls itself, directly or through others, a fixed value in a call isn't looked at. It is reported
+  for a call `Save(false)`, though `Save` then never inserts. A rule on `capability.via: call` can now also report it when
+  it reaches an insert by an object run too; before, the run could hide the call (ENG-1371).
 
 **A procedure that only one build makes public (its copies stand in the arms of an `#if`):**
 
@@ -360,6 +363,33 @@ line says so where it was not asked, or where it answered right.
     miss it, or report a renamed parameter where there is none.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
+
+### Fixed (ENG-1370: a policy rule on `capability.via` saw only one way to an effect)
+
+- `capability.via` is the first step that a procedure takes towards an effect: `self` (it does it itself), `call`,
+  `object-run`, `event-dispatch` or `implicit-trigger`. A call into another app is `call` too. The value `dependency` is
+  still allowed in a rule, but no step has it. A procedure can reach one effect by several kinds of step: it calls a
+  helper that inserts into a table, and it runs a codeunit that inserts into it too. A rule was asked about only one of
+  them. Now it is asked about each:
+  - `when: { capability.via: object-run }` reports the procedure when one of its ways is an object run.
+  - `except: { capability.via: call }` lets it pass only when all of its ways are calls. Before, it could pass because of
+    the call, and the object run was not looked at.
+  - What a procedure does itself counts as `self` alone, also when a call leads back to it, unless the effect depends on
+    what the caller passes.
+- **A report that 3.1.0 gives is back.** `Publish` calls `Announce`, which may send a request with `Client.Put`, and then
+  runs the codeunit "Send All", which surely sends one with `Put`. A rule with
+  `when: { capability.resourceKind: http, capability.via: call }` reports `Publish` in 3.1.0. After ENG-809, not yet
+  released, the sure request pushed the possible one aside, and the rule passed `Publish`.
+- **You can see new findings** for such a rule, on any effect: writes, commits, HTTP calls, events and so on. Apart from
+  the case above, 3.1.0 looked at only one way too. So a procedure that passed such a rule before can be reported now,
+  although its code hasn't changed. A report can have more lines of evidence: one for each kind of step.
+- Of several ways with the same kind of step, such as two calls, a rule still sees one.
+- **`policy check` needs more time, and a little more memory, when a rule names `capability.via`:** about a seventh more
+  work on Microsoft's Base Application (ENG-1380 is to make it faster). Policies without it cost the same as before.
+- A rule that doesn't name `capability.via` reports what it did before, and so does every other command.
+- **Not right yet (ENG-1373):** a report can say that an effect is reached "only through a configured workflow" although
+  code does the same by another step, which the rule on `capability.via` leaves out. The report itself is right, the word
+  "only" isn't.
 
 ### Fixed (ENG-704: `policy check` passed a procedure whose call it couldn't decide)
 
