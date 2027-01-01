@@ -48,7 +48,7 @@ use crate::engine::l5::routine_rollup::{ONLY_CONFIGURED, RollupCx, RollupTotals}
 use crate::program::body::features::PCallee;
 use crate::program::model::calls::{CallEdge, CallTarget, OpenChoice};
 use crate::program::model::taxonomy::DispatchKind;
-use crate::program::model::workspace::{Model, ModelRoutine};
+use crate::program::model::workspace::{Model, ModelRoutine, table_by_id_preferring_real};
 
 /// The summaries' schema version (a cached base whose summaries carry
 /// another is not read). 2: a routine's labels and callers carry its short
@@ -389,10 +389,10 @@ impl<'m> Names<'m> {
             }
         }
         Names {
-            table_name: ws
-                .tables
-                .iter()
-                .map(|t| (t.id.as_str(), t.name.as_str()))
+            // ENG-1318: an extension's row may have the number, so the id, of a table.
+            table_name: table_by_id_preferring_real(&ws.tables)
+                .into_iter()
+                .map(|(id, t)| (id, t.name.as_str()))
                 .collect(),
             by_id: ws.routines.iter().map(|r| (r.id.as_str(), r)).collect(),
             by_stable,

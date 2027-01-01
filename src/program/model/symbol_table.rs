@@ -35,8 +35,8 @@ pub struct SymbolTable<'a> {
 
     /// `${name_lc}` → table index.
     tables_by_name: HashMap<String, usize>,
-    /// ENG-194: `${name_lc}` → every table of the name, in order
-    /// ([`Self::table_by_name_from`]).
+    /// ENG-194: `${name_lc}` → every REAL table of the name, in order
+    /// ([`Self::table_by_name_from`]; ENG-1318: a stub's id may be another table's).
     tables_named: HashMap<String, Vec<usize>>,
     /// ENG-194: table number → every REAL table of the number, in order
     /// ([`Self::table_by_number_from`]; a stub's number is its extension's).
@@ -93,14 +93,15 @@ impl<'a> SymbolTable<'a> {
         // number (`${appGuid}/table/${extNumber}`), which collides with a real
         // table sharing that number. A real table always wins the collision
         // (by id AND by name); within the same kind LAST-wins is preserved.
+        // `tables_named` and `tables_numbered` leave the stubs out.
         let mut tables_by_name: HashMap<String, usize> = HashMap::new();
         let mut tables_named: HashMap<String, Vec<usize>> = HashMap::new();
         let mut tables_numbered: HashMap<i64, Vec<usize>> = HashMap::new();
         let mut tables_by_id: HashMap<String, usize> = HashMap::new();
         for (i, t) in tables.iter().enumerate() {
             let name_key = t.name.fold_identifier();
-            tables_named.entry(name_key.clone()).or_default().push(i);
             if !t.is_extension_stub {
+                tables_named.entry(name_key.clone()).or_default().push(i);
                 tables_numbered.entry(t.table_number).or_default().push(i);
             }
             let keep_prev_name = tables_by_name
@@ -134,7 +135,7 @@ impl<'a> SymbolTable<'a> {
     /// ENG-194: the table `name` names in code of app `from` (an app guid), as
     /// the program's resolver binds it (`ProgramGraph::resolve_object`): only
     /// tables of `from`'s dependency closure count (`from` itself included and
-    /// not preferred), a real table beats a tableextension stub, and a table
+    /// not preferred), a tableextension stub is no table, and a table
     /// declared `ObsoleteState = Moved`/`Removed` counts only when no live one
     /// remains. Exactly one table left binds; more than one is a collision this
     /// DECLINES (`None`: the table is not known) rather than taking the last
@@ -317,7 +318,7 @@ impl<'a> SymbolTable<'a> {
     }
 
     /// The resolver's pick among `found` (visible tables of one name or
-    /// number): a real table over a tableextension stub, a live one over a
+    /// number; never a tableextension stub): a live one over a
     /// moved/removed one, then (`own`: a number) `from`'s own, else exactly
     /// one table id; more decline.
     fn one_live_table<'t>(
@@ -325,9 +326,6 @@ impl<'a> SymbolTable<'a> {
         mut found: Vec<&'t ModelTable>,
         own: Option<&str>,
     ) -> Option<&'t ModelTable> {
-        if found.iter().any(|t| !t.is_extension_stub) {
-            found.retain(|t| !t.is_extension_stub);
-        }
         if let Some(s) = self.scope {
             s.retain_live(&mut found, |t| t.id.as_str());
         }
@@ -877,11 +875,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// ENG-194 (Fable r1 B1): a real table beats a tableextension stub of its
-    /// name, and an `#if`-split table (two rows, one id, not adjacent) is one
-    /// table, not a collision.
-    /// DISCRIMINATION (2026-11-26, each break then restored, green): no stub
-    /// filter fails "real over stub"; no dedup by id fails "split is one".
+    /// ENG-194 (Fable r1 B1): a tableextension stub is no table, beside a real
+    /// table of its name or alone (ENG-1318), and an `#if`-split table (two rows,
+    /// one id, not adjacent) is one table, not a collision.
+    /// DISCRIMINATION: stubs among the names fail "real over stub"; no dedup by
+    /// id fails "split is one".
     #[test]
     fn a_stub_gives_way_and_a_split_table_is_one() {
         let tables = vec![
@@ -889,12 +887,15 @@ pub(crate) mod tests {
             tab("e", 70, "Base", true),
             tab("a", 51, "Base", false),
             tab("a", 50, "Split", false),
+            tab("e", 71, "Not Loaded", true),
         ];
         let scope = TableScope::stated(&[("w", &["w", "a", "e"])], &[]);
         let st = SymbolTable::build_scoped(&[], &tables, &scope);
         let id = |name: &str| st.table_by_name_from("w", name).map(|t| t.id.clone());
         assert_eq!(id("Base").as_deref(), Some("a/table/51"), "real over stub");
         assert_eq!(id("Split").as_deref(), Some("a/table/50"), "split is one");
+        assert_eq!(id("Not Loaded"), None, "a stub alone is no table");
+        assert!(!st.sees_table_named("w", "Not Loaded"), "nor is it seen");
     }
 
     /// ENG-194 (sol r1): a number names a table as the resolver binds a

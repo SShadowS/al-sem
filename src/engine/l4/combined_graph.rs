@@ -1002,11 +1002,8 @@ fn unreadable_subscriber_gaps(
         .iter()
         .map(|o| (o.id.as_str(), o))
         .collect();
-    let tables: HashMap<&str, _> = workspace
-        .tables
-        .iter()
-        .map(|t| (t.id.as_str(), t))
-        .collect();
+    // ENG-1318: an extension's row may have the number, so the id, of a table.
+    let tables = crate::program::model::workspace::table_by_id_preferring_real(&workspace.tables);
     let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
     for sym in &event_graph.events {
         let (Some(publisher), Some(object)) = (

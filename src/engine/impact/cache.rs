@@ -49,8 +49,9 @@ pub const ENTRY_SCHEMA: &str = "al-sem.impact-base";
 /// header is cut by `#if` is not read, and the entry says that there is one (`cutHeaders`). 15 since ENG-1201: an
 /// extension of a name that two objects have is undecided, and an answer's `variesByBuild` is `undecidedCode`.
 /// 16 since ENG-1302: a run or part whose name has a namespace starts the loaded object only when that is surely
-/// in it. The folder stays `v2`: the version is in the key, and the bounds prune the old entries.
-pub const ENTRY_VERSION: u32 = 16;
+/// in it. 17 since ENG-1318: a write's label names the table, not an extension with its number. The folder stays
+/// `v2`: the version is in the key, and the bounds prune the old entries.
+pub const ENTRY_VERSION: u32 = 17;
 /// The namespace under `~/.al-sem/`.
 pub const NAMESPACE: &str = "cache/impact-base/v2";
 /// Overrides the folder (tests, probes).

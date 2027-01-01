@@ -47,7 +47,7 @@ use crate::program::body::features::{
 use crate::program::model::calls::CallTarget;
 use crate::program::model::recref_alias::{BindSite, RecRefBind, bind_sites};
 use crate::program::model::workspace::ModelParameter;
-use crate::program::model::workspace::{Model, ModelRoutine};
+use crate::program::model::workspace::{Model, ModelRoutine, table_by_id_preferring_real};
 use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -744,11 +744,10 @@ impl FlowSites {
                 }
             }
         }
-        let table_names = model
-            .workspace
-            .tables
-            .iter()
-            .map(|t| (t.id.as_str().into(), Arc::from(t.name.fold_identifier())))
+        // ENG-1318: an extension's row may have the number, so the id, of a table.
+        let table_names = table_by_id_preferring_real(&model.workspace.tables)
+            .into_iter()
+            .map(|(id, t)| (id.into(), Arc::from(t.name.fold_identifier())))
             .collect();
         let single_instance = model
             .workspace
