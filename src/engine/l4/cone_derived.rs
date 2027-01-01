@@ -399,6 +399,9 @@ pub enum WitnessScope {
     All,
     /// Only these members get raw.
     Subjects(BTreeSet<String>),
+    /// ENG-1370: as `Subjects`, and each fact's other first steps beside its one row
+    /// (`InheritedFacts::other_ways`).
+    SubjectsByWay(BTreeSet<String>),
 }
 
 impl WitnessScope {
@@ -407,8 +410,13 @@ impl WitnessScope {
         match self {
             WitnessScope::None => false,
             WitnessScope::All => true,
-            WitnessScope::Subjects(s) => s.contains(id),
+            WitnessScope::Subjects(s) | WitnessScope::SubjectsByWay(s) => s.contains(id),
         }
+    }
+
+    /// Whether the members with raw get [`WitnessScope::SubjectsByWay`]'s rows.
+    pub fn by_way(&self) -> bool {
+        matches!(self, WitnessScope::SubjectsByWay(_))
     }
 
     /// True for [`WitnessScope::None`].
@@ -422,7 +430,7 @@ impl WitnessScope {
         match self {
             WitnessScope::None => true,
             WitnessScope::All => false,
-            WitnessScope::Subjects(s) => s.is_empty(),
+            WitnessScope::Subjects(s) | WitnessScope::SubjectsByWay(s) => s.is_empty(),
         }
     }
 }

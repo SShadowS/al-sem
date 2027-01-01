@@ -164,6 +164,10 @@ pub struct InheritedFacts {
     adopted: Vec<Arc<InheritedTables>>,
     by_subject: HashMap<String, SubjectRefs>,
     arms: Option<Arc<InheritedFacts>>,
+    /// ENG-1370: per subject the rows for each fact's other first steps (`capability.via`), in
+    /// `tables`; a subject without one is missing. Composed only for a command that declares the
+    /// need (`session::WitnessRequest::with_ways`): `None` is never "no other way".
+    ways: Option<HashMap<String, Vec<InheritedRef>>>,
 }
 
 /// The inherited facts by code and, apart, those only a configured dispatch reaches
@@ -224,13 +228,43 @@ impl InheritedFacts {
 
     /// Attach the arm part ([`Self::into_arms`]'s, or an empty one).
     pub(crate) fn set_arms(&mut self, arms: InheritedFacts) {
+        assert!(
+            arms.is_empty() || arms.has_ways() == self.has_ways(),
+            "inherited facts: code and arms keep the ways alike"
+        );
         self.arms = Some(Arc::new(arms));
+    }
+
+    /// Whether the other first steps were composed ([`Self::other_ways`]).
+    pub(crate) fn has_ways(&self) -> bool {
+        self.ways.is_some()
+    }
+
+    /// ENG-1370: `id`'s rows for the first steps that its one row per fact doesn't show, those by code
+    /// and those only a configured dispatch takes. Panics when nobody composed them.
+    pub fn other_ways(&self, id: &str) -> impl Iterator<Item = InheritedSlice<'_>> {
+        assert!(
+            self.has_ways(),
+            "inherited facts: the other ways were not composed (declare WitnessRequest::with_ways)"
+        );
+        let arms = self.arms.as_deref();
+        ([Some(self), arms].into_iter().flatten()).filter_map(move |facts| facts.ways_of(id))
+    }
+
+    fn ways_of(&self, id: &str) -> Option<InheritedSlice<'_>> {
+        Some(InheritedSlice {
+            refs: self.ways.as_ref()?.get(id)?,
+            tables: &self.tables,
+        })
     }
 
     /// The arm part of `code` out of `self`, a fresh composition over the UNCUT graph: each
     /// subject's rows whose `key` (the cone's identity of an inherited fact) is not among its
     /// code rows, marked, and those that `stays` keeps beside the code row of their key (asked
     /// with the code row first). Subjects left with none are dropped.
+    ///
+    /// ENG-1370: with the other ways ([`Self::other_ways`]) the same is done by key and first step: what
+    /// code reaches by a call, a configured dispatch may reach by an object run.
     pub(crate) fn into_arms(
         mut self,
         code: &InheritedFacts,
@@ -256,6 +290,12 @@ impl InheritedFacts {
                 *ids.entry(key(f)).or_insert(next)
             })
         };
+        let mut ways = self.ways.take();
+        assert_eq!(
+            ways.is_some(),
+            code.has_ways(),
+            "inherited facts: code and arms keep the ways alike"
+        );
         let tables = &self.tables;
         self.by_subject.retain(|subject, s| {
             // (One code row per key.)
@@ -266,14 +306,37 @@ impl InheritedFacts {
                 .flat_map(|c| c.iter())
                 .map(|f| (id_of(f.rep()), f.rep()))
                 .collect();
+            let mut dropped: Vec<InheritedRef> = Vec::new();
             s.refs.retain(|r| {
                 let arm: &CapabilityFact = &tables.reps[r.rep as usize];
-                have.get(&id_of(arm))
-                    .is_none_or(|by_code| stays(by_code, arm))
+                let keep = (have.get(&id_of(arm))).is_none_or(|by_code| stays(by_code, arm));
+                if !keep && ways.is_some() {
+                    dropped.push(*r);
+                }
+                keep
             });
             s.refs.shrink_to_fit();
+            if let Some(ways) = &mut ways {
+                let have: HashMap<(u32, &str), &CapabilityFact> = (code.code_only().get(subject))
+                    .into_iter()
+                    .chain(code.ways_of(subject))
+                    .flat_map(|c| c.iter())
+                    .map(|f| ((id_of(f.rep()), f.via()), f.rep()))
+                    .collect();
+                let mut rows = ways.remove(subject).unwrap_or_default();
+                rows.extend(dropped);
+                rows.retain(|r| {
+                    let arm = tables.view(*r);
+                    have.get(&(id_of(arm.rep()), arm.via()))
+                        .is_none_or(|by_code| stays(by_code, arm.rep()))
+                });
+                if !rows.is_empty() {
+                    ways.insert(subject.clone(), rows);
+                }
+            }
             !s.refs.is_empty()
         });
+        self.ways = ways;
         self
     }
 }
@@ -363,6 +426,7 @@ impl InheritedFacts {
             adopted: self.adopted.clone(),
             by_subject,
             arms: None,
+            ways: None,
         }
     }
 
@@ -390,6 +454,9 @@ impl InheritedFacts {
                 (k.len() + s.refs.capacity() * std::mem::size_of::<InheritedRef>()) as u64
             })
             .sum::<u64>()
+            + (self.ways.iter().flatten())
+                .map(|(k, v)| (k.len() + v.capacity() * std::mem::size_of::<InheritedRef>()) as u64)
+                .sum::<u64>()
             + self.tables.heap_bytes()
             + self.adopted.iter().map(|t| t.heap_bytes()).sum::<u64>()
     }
@@ -639,9 +706,39 @@ pub(crate) struct InheritedBuilder {
     /// `1..`), one entry per distinct set.
     adopted: Vec<Arc<InheritedTables>>,
     by_subject: HashMap<String, SubjectRefs>,
+    /// [`InheritedFacts::ways`]: `Some` from the start of a composition that keeps them.
+    ways: Option<HashMap<String, Vec<InheritedRef>>>,
 }
 
 impl InheritedBuilder {
+    /// A builder that keeps the other first steps too where `ways`.
+    pub(crate) fn new(ways: bool) -> Self {
+        InheritedBuilder {
+            ways: ways.then(HashMap::new),
+            ..Self::default()
+        }
+    }
+
+    /// ENG-1370: record subject `id`'s rows for its facts' other first steps, `(rep, first hop)` each.
+    pub(crate) fn insert_ways<'e>(
+        &mut self,
+        id: &str,
+        rows: impl IntoIterator<Item = (&'e Arc<CapabilityFact>, &'e TypedOutEdge)>,
+    ) {
+        let subject = self.subject(id);
+        let mut refs: Vec<InheritedRef> = (rows.into_iter())
+            .map(|(rep, edge)| self.fact(subject, rep, edge))
+            .collect();
+        if refs.is_empty() {
+            return;
+        }
+        self.sort(&mut refs);
+        refs.shrink_to_fit();
+        (self.ways.as_mut())
+            .expect("inherited facts: a composition that keeps the ways says so first")
+            .insert(id.to_string(), refs);
+    }
+
     /// Adopt `id`'s entry from `old` unchanged (its refs and the table set
     /// they index): a resident fold's subject whose inputs did not change
     /// (design §6.10). `false` when `old` has no entry for `id`.
@@ -762,6 +859,7 @@ impl InheritedBuilder {
             adopted: self.adopted,
             by_subject: self.by_subject,
             arms: None,
+            ways: self.ways,
         }
     }
 }

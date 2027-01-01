@@ -80,6 +80,32 @@ pub struct Rule {
     pub requires: Option<Predicate>,
 }
 
+impl Rule {
+    /// Whether the rule's `when` or `except` names `field`.
+    #[must_use]
+    pub fn names(&self, field: &str) -> bool {
+        fn has(p: &Predicate, name: &str) -> bool {
+            match p {
+                Predicate::Field { field, .. } => field == name,
+                Predicate::All { children } | Predicate::Any { children } => {
+                    children.iter().any(|c| has(c, name))
+                }
+                Predicate::Not { child } => has(child, name),
+            }
+        }
+        has(&self.when, field) || self.except.as_ref().is_some_and(|e| has(e, field))
+    }
+
+    /// ENG-1370: whether the rule asks by which first step a procedure reaches an effect. Then it is asked
+    /// about every such step, not only the one that a report shows.
+    #[must_use]
+    pub fn asks_the_way(&self) -> bool {
+        self.requires.is_none()
+            && self.facts.as_deref() != Some("direct")
+            && self.names("capability.via")
+    }
+}
+
 /// The newest policy format version this engine reads. Version 2 added pins
 /// (`requires` and the `write.*` / `rule.*` fields); version 1 is the format
 /// without them and is still read.

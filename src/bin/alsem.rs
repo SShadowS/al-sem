@@ -932,6 +932,13 @@ enum PolicyCommands {
     /// methods, but surely sends none, the finding is "possible", and also names a workflow that surely
     /// sends one. For `Client.Send` the method is `Send`: alsem doesn't read the method set in the
     /// request.
+    /// A rule on `capability.via` asks for the first step that the procedure itself takes towards an
+    /// effect: `self` when it does it itself, `call`, `object-run`, `event-dispatch` or
+    /// `implicit-trigger`. A call into another app is `call` too, and so is raising an event: the call
+    /// goes to the publisher. No step is `dependency` today. A procedure can reach one effect by several
+    /// kinds of step. In `when` one that fits is enough. `except` lets the procedure pass only when it
+    /// allows each of them. What the procedure does itself counts as `self` alone, also when a call
+    /// leads back to it, unless the effect depends on what the caller passes.
     Check(PolicyCheckCli),
     /// Explain a single policy rule (rule summary + normalized AST).
     Explain(PolicyExplainCli),

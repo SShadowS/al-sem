@@ -634,6 +634,7 @@ fn task(i: usize, cx: &Cx<'_, '_, '_>) -> (Option<Shared>, SccOut) {
                 x.frames.get(m),
                 x.routines_by_id,
                 own,
+                None,
                 mode,
                 &mut folder,
                 &mut memo,

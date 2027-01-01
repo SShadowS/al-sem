@@ -582,6 +582,36 @@ pub(crate) fn resolved_entries_of<'a>(
         .collect()
 }
 
+/// ENG-1370: `own` (the entries of one routine) once per kind of first step (`capability.via`): each
+/// entry's nearest link of that kind, not only its shortest one. A step may lead back through the
+/// routine itself, since that is a way too.
+pub(crate) fn entries_by_way<'a>(
+    arena: &'a ConeArena,
+    own: &[ResolvedEntry<'_>],
+) -> Vec<ResolvedEntry<'a>> {
+    let mut out = Vec::new();
+    for e in own {
+        let mut ways: BTreeMap<&'static str, (usize, &'a TypedOutEdge)> = BTreeMap::new();
+        for l in arena.links_of(e.state) {
+            let edge = &arena.edges[l.edge()];
+            let dist = arena.states[l.callee_state()].dist() + 1;
+            let way = super::capability_cone::capability_via_for_edge_kind(&edge.kind);
+            // The links are in edge rank: at equal distance the first one stays, as in `finalize`.
+            let nearest = ways.entry(way).or_insert((dist, edge));
+            if dist < nearest.0 {
+                *nearest = (dist, edge);
+            }
+        }
+        out.extend(ways.into_values().map(|(dist, first_hop)| ResolvedEntry {
+            state: e.state,
+            rep: Arc::clone(&e.rep),
+            dist,
+            first_hop,
+        }));
+    }
+    out
+}
+
 /// Publisher → subscriber: an event-dispatch edge whose both ends are known.
 /// The subscriber's parameters are the publisher's, by name (engine-switch S8).
 fn event_pair<'r>(
