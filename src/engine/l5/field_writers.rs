@@ -23,7 +23,8 @@
 //!   at the write are step 5's inherited rules).
 //! - Workspace (primary-app) routines only, as d65 counts them (spec §4.5's
 //!   blind spot): a dependency's own writers are not listed.
-//! - A write is matched to a field of the record variable's table by name.
+//! - A write is matched to a field of the record variable's table by name, or to
+//!   a field that the platform adds to every table ([`SYSTEM_FIELDS`]).
 //!   A write whose record variable has no resolved table, or whose field name
 //!   is no field of that table (a `RecordRef` / `FieldRef` write, say), is not
 //!   a write of any listed field.
@@ -45,7 +46,9 @@ use std::collections::HashMap;
 
 use crate::program::body::features::{FieldAccessKind, PAnchor};
 use crate::program::model::role::Role;
-use crate::program::model::workspace::{Model, ModelTable, table_by_id_preferring_real};
+use crate::program::model::workspace::{
+    Model, ModelTable, SYSTEM_FIELDS, table_by_id_preferring_real,
+};
 
 /// How a routine writes a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,7 +79,7 @@ pub struct FieldWrite<'m> {
     pub routine_ix: usize,
     /// The table's internal id.
     pub table_id: &'m str,
-    /// The field's name as its table declares it.
+    /// The field's name as its table declares it, or the platform's own spelling.
     pub field: &'m str,
     pub kind: WriteKind,
     pub anchor: &'m PAnchor,
@@ -97,7 +100,7 @@ pub(crate) use crate::engine::l4::field_touches::field_key;
 #[must_use]
 pub fn field_writes(model: &Model) -> Vec<FieldWrite<'_>> {
     let tables = table_by_id_preferring_real(&model.workspace.tables);
-    // table id -> folded field name -> the declared name.
+    // table id -> folded field name -> the declared name, or the platform's.
     let mut fields: HashMap<&str, HashMap<String, &str>> = HashMap::new();
     let mut field_of = |table_id: &str, name: &str| -> Option<&str> {
         let t: &ModelTable = tables.get(table_id)?;
@@ -105,10 +108,13 @@ pub fn field_writes(model: &Model) -> Vec<FieldWrite<'_>> {
             // ENG-1201: a write, never dropped. The code compiles and the table is known, so the name is
             // a field of an extension of this table; only which extension is open, not that it writes.
             // The first possible one counts, and any of the table's own before it.
-            (t.possible_fields.iter().rev().map(|p| &p.field))
-                .chain(&t.fields)
-                .map(|f| (field_key(&f.name), f.name.as_str()))
-                .collect()
+            let declared = (t.possible_fields.iter().rev().map(|p| &p.field)).chain(&t.fields);
+            // ENG-1379: no table declares the platform's fields, and code writes them like any other.
+            (SYSTEM_FIELDS
+                .into_iter()
+                .map(|(lc, name, _)| (lc.to_string(), name)))
+            .chain(declared.map(|f| (field_key(&f.name), f.name.as_str())))
+            .collect()
         });
         by_name.get(&field_key(name)).copied()
     };
