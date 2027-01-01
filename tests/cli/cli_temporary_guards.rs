@@ -1951,6 +1951,47 @@ fn a_field_read_in_the_guard_is_the_stored_records() {
     assert_eq!(got, want);
 }
 
+/// ENG-759: the guard speaks only of its own record, and only where a stored one can exist. Another record in
+/// its `Error` keeps its own state, and a `TableType = Temporary` table has no stored records.
+///
+/// DISCRIMINATION: `temp_at` that takes every record in the guard for the stored one makes "GT Row"
+/// "persistent"; one that doesn't ask for the table's type, "GT Draft".
+#[test]
+fn a_guard_says_nothing_of_another_record_or_of_a_temporary_table() {
+    let s = format!(
+        "table 50100 \"GT Row\"
+{{
+    {FIELDS}
+    procedure Beside()
+    var Own: Record \"GT Row\" temporary;
+    begin if not IsTemporary then
+        Error('%1', Own.V);
+    end;
+}}
+table 50101 \"GT Draft\"
+{{
+    TableType = Temporary;
+    {FIELDS}
+    procedure Bare() begin if not IsTemporary then
+        Error('%1', V);
+    end;
+}}
+"
+    );
+    let tables = ["GT Row", "GT Draft"];
+    let asks = tables.map(|t| {
+        vec![
+            "query", "touches", "WS", "--table", t, "--field", "V", "--all",
+        ]
+    });
+    for (table, got) in tables.iter().zip(answers(&s, &asks)) {
+        let got: Vec<String> = (got["fieldTouches"].as_array().unwrap().iter())
+            .map(|t| format!("{} {}", t["kind"], t["tempState"]).replace('"', ""))
+            .collect();
+        assert_eq!(got, ["read temporary"], "{table}");
+    }
+}
+
 /// `prove … writes-table` gives each row's answer, and `query effects` lists the table as written unless
 /// that answer is `no`.
 ///
