@@ -247,6 +247,14 @@ const ROWS: &[Row] = &[
         true,
         &[NOT, "when: no loaded app has the table \"\"Kiln\"."],
     ),
+    // Two quotes with nothing between them stay as written.
+    (
+        "b-only-quotes",
+        "write.table: '\"\"'",
+        "",
+        true,
+        &[NOT, "when: no loaded app has the table \"\"\"\"."],
+    ),
     // Fields.
     (
         "c-pin",
@@ -771,8 +779,12 @@ fn an_extension_that_is_not_connected_makes_its_own_table_unsure() {
             flat.clone(),
         ),
         (r#""TargetObject":"53811","#, flat),
-        // No base to read.
+        // No base to read, or an empty one.
         ("", unsure("the table \"Kiln\"", "Hoot")),
+        (
+            r#""TargetObject":"","#,
+            unsure("the table \"Kiln\"", "Hoot"),
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let ws = own_app(dir.path(), OWN);
@@ -945,6 +957,28 @@ fn a_field_whose_number_is_taken_is_not_denied() {
         ],
         "{text}"
     );
+}
+
+/// AL's quotes are taken off the name of a table or a field only: in any other value they are still part of it,
+/// and no note says that such a value fits nothing.
+/// DISCRIMINATION: with `name_match` for every field, the event's name in quotes is found too.
+#[test]
+fn quotes_around_another_value_are_part_of_it() {
+    const BELL: &str = r#"codeunit 53806 "Kiln Bell"
+{
+    procedure Ring() begin OnRung(); end;
+    [IntegrationEvent(false, false)]
+    local procedure OnRung() begin end;
+}
+"#;
+    let found = |name: &str| {
+        let when = format!("capability.op: publish, capability.resource.event.name: {name}");
+        let row: Row = ("event", String::leak(when), "", false, &[]);
+        let v: Value = serde_json::from_str(&check(&[&row], true, BELL, "json")).unwrap();
+        v["ruleSummaries"][0]["findingsEmitted"].as_u64().unwrap()
+    };
+    assert!(found("OnRung") > 0);
+    assert_eq!(found("'\"OnRung\"'"), 0);
 }
 
 /// A quoted name takes out under a `not` what it finds elsewhere.
