@@ -196,6 +196,13 @@ CDO_WS=<path> ENFORCE_CDO_WS=1 L4_CANONICAL_DUMP=/tmp/l4-cdo.txt \
 
 ## Re-freeze log
 
+- **2027-01-01, ENG-759** (a guard that asks `IsTemporary` without `Rec.` counts as one).
+  The whole-program value moved; the reverse index didn't. Measured by dumping the canonical
+  serialization with the program before the change (reproduces the old digest exactly) and with the
+  new one. A few routines moved, none added or removed, and only in the temp state of `db_effects`
+  rows: every moved row goes `|pN` -> `|t`. Each was read at the source: a procedure that starts
+  with such a guard, or one that calls it on its own record. (The digest was written from the dump's
+  printed value, not by a regen.)
 - **2026-12-30, ENG-1306** (a table's procedure called without `Rec.` on a page with
   `SourceTableTemporary` runs on the page's temporary record). Whole-program `f823a8ba…` ->
   `3b3adceb…`; reverse index unchanged. Measured by dumping the canonical serialization with the

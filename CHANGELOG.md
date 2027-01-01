@@ -422,8 +422,17 @@ line says so where it was not asked, or where it answered right.
 - An extension stood for a table that isn't loaded when it had that table's name, such as its base's. With a table of
   the extension's number in the same app, a record of the missing table then counted as that other table: a wrong `no`,
   or a wrong `yes` for a question about the other table. The missing table now counts as not loaded, whatever the
-  extension's name. Where no table has the extension's number, `throws-error --table <missing table>` can now say
-  `unknown` where it said `yes`.
+  extension's name.
+
+### Changed (ENG-1366: `prove ... throws-error --table` with an unknown table, or with a number)
+
+- **A table that no loaded app has is now an error** (exit code 1), as it already was for `writes-table:<table>`. Before,
+  the answer was often `no`, also for a mistyped name. Both questions now say that no table of the loaded apps has that
+  name or number, since an app that isn't loaded can be the cause as well as a typing mistake.
+- `--table` now takes a table's number too, as `writes-table` does. Before, a number matched no error, which gave a wrong
+  `no`. 3.1.0 has the same fault.
+- A space before or after the table's name or number no longer gives a wrong `no` for `writes-table`. 3.1.0 has the same
+  fault.
 
 ### Fixed (ENG-1344, ENG-1044: the editor kept an old call after an edit in another file)
 
@@ -1685,6 +1694,25 @@ All of these are in 3.1.0 too.
   `protected` procedure, an `internal` one when the app names an `internalsVisibleTo` friend or it
   implements an interface's member, an event subscriber, a trigger, a test or its handler, and any routine
   that code the analysis cannot follow may call. One caller with a stored record is a `yes`, as before.
+
+### Fixed (ENG-759: a table's own method that refuses a stored record)
+
+- In a table, `if not IsTemporary then Error(...)` (or `exit`) as a procedure's or trigger's first statement
+  now counts as a guard, as the same line with `Rec.IsTemporary()` did. Such a method raises an error for a
+  stored record before it writes, so it writes temporary records only, but
+  `prove ... writes-table:<its table>` said `yes`, or `unknown` as for `Bank Pmt. Appl. Rule::LoadRules` in
+  the Base Application. It says `no` now, unless the method also writes another record of that table, and
+  `d1` and `d33` no longer report the loops and bulk writes behind such a guard. The bare name doesn't count
+  where a parameter, variable or return value is named `IsTemporary` or `Rec`. In a table extension, page or
+  codeunit the answer stays as it was.
+- **A wrong `no`, also in 3.1.0:** what the guard's own `Error` does to the record, as in
+  `if not Rec.IsTemporary() then Error('%1', Rec.Delete())`, runs for a stored record. It counted as done to a
+  temporary one; now it counts as it would without the guard, also for the checks `explain` lists as coming
+  before the first write. `query touches --field` lists a field that is only read there as a stored record's.
+- **A wrong `no`, not in 3.1.0:** where an `#if` splits the whole rest of a method and only one arm holds the
+  guard, a write in the other arm counted as done to a temporary record, and where an `#if` splits a later
+  block, so did a write in the guard's own `Error`. Both say `yes` again.
+- `alsem impact` builds its stored data again once (`SUMMARY_SCHEMA`).
 
 ### Fixed (ENG-1090: a routine that exits unless its record is temporary)
 

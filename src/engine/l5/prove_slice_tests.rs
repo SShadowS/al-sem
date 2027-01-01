@@ -118,6 +118,13 @@ const TABLE: &str = r#"table 50100 "Sl Rec"
         field(2; Blocked; Boolean) { }
     }
 }
+table 50199 "Sl Other"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+    }
+}
 "#;
 
 /// One root per rule, each a local procedure of an internal codeunit (no
@@ -449,7 +456,7 @@ fn site_op_and_table_filters() {
         None,
         None,
         None,
-        Some("Other"),
+        Some("Sl Other"),
     );
     assert_eq!(answer(&v), "no", "{human}");
     // Writes: `--op Insert` yes, `--op Delete` no (every write decided).
@@ -1321,6 +1328,7 @@ fn only_a_callers_record_on_the_asked_table_is_settled_as_temporary() {
         column: None,
         op_name: None,
         table: table.map(str::to_string),
+        table_id: None,
         message: None,
         outcome,
         route: None,

@@ -912,20 +912,25 @@ pub fn resolve_routine_record_types(
     // --- routine ENTRY-guard override (G-2 Part 2) -----------------------------
     //
     // `if not <X>.IsTemporary[()] then Error(...)` or `then exit` as the
-    // routine's FIRST executable statement (`ir_entry_temp_guard_receiver` in
+    // routine's FIRST executable statement (`ir_entry_temp_guard` in
     // ir_walk.rs) PROVES `<X>` is temporary for the rest of the body, which
     // does not run otherwise,
     // so every op it performs on `<X>` only ever runs on a temp record. Force
     // `Known(true)` on `<X>`'s ops + matching record var (the runtime-guard
     // analog of the structural `TableType = Temporary` override above).
+    // What stands inside the guard, in `Error`'s arguments, runs for a stored
+    // record: such a call (ENG-1090) or op (ENG-759) keeps the state it has.
     //
     // Purely ADDITIVE toward Known(true) — never downgrades, never forces
     // Known(false). Only the EXACT entry-guard shape sets the receiver; any
     // deviation left it `None` (conservative — detectors keep firing).
-    if let Some(guard_receiver) = routine.entry_temp_guard_receiver.clone() {
-        let guard_receiver = guard_receiver.as_str();
+    if let Some(guard) = routine.entry_temp_guard.clone() {
+        let guard_receiver = guard.receiver.as_str();
+        let after_guard = |at: &crate::program::body::features::PAnchor| guard.is_before(at);
         for op in routine.record_operations.iter_mut() {
-            if op.record_variable_name.eq_fold_identifier(guard_receiver) {
+            if op.record_variable_name.eq_fold_identifier(guard_receiver)
+                && after_guard(&op.source_anchor)
+            {
                 op.temp_state
                     .set(Some(crate::program::body::scope::ts_known(true)));
             }
@@ -938,16 +943,11 @@ pub fn resolve_routine_record_types(
                 mark_known_temp(variable);
             }
         }
-        // ENG-1090: a call after the guard hands on a temporary record; one inside it, in `Error`'s
-        // arguments, runs for a stored one. Under a `with` no argument has a name and no receiver a
-        // state (`names_opaque`).
+        // Under a `with` no argument has a name and no receiver a state (`names_opaque`).
         let known = crate::program::body::scope::ts_known(true);
-        let guard_end = (routine.statement_tree.as_deref())
-            .and_then(|tree| tree.children.as_ref()?.first()?.source_range)
-            .map(|(_, _, line, column)| (line, column));
         for cs in routine.call_sites.iter_mut() {
-            let at = (cs.source_anchor.start_line, cs.source_anchor.start_column);
-            if guard_end.is_none_or(|end| at < end) {
+            // A body without a statement tree keeps its arguments as they are: no reader trusts its order.
+            if routine.statement_tree.is_none() || !after_guard(&cs.source_anchor) {
                 continue;
             }
             for b in &mut cs.argument_bindings {
@@ -1235,7 +1235,12 @@ mod tests {
         for (guard, want) in [(None, None), (Some("Rec".to_string()), Some(true))] {
             let mut r = crate::engine::l4::db_effect_solver::tests::pd_routine("r");
             r.object_type = "PageExtension".to_string();
-            r.entry_temp_guard_receiver = guard;
+            r.entry_temp_guard = guard.map(|receiver| {
+                Box::new(crate::program::body::ir_walk::EntryTempGuard {
+                    receiver,
+                    end: (0, 0),
+                })
+            });
             r.record_operations = vec![op("Rec")];
             r.record_operations[0].op = "Truncate".to_string();
             let argument = |state| crate::program::body::features::PCallArgumentBinding {

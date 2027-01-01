@@ -609,8 +609,8 @@ codeunit {id} \"GT Sub {name}\"
     s
 }
 
-/// The payload of each job's JSON answer, from one `alsem batch` on a project holding `source`. `WS` in a
-/// job stands for the project's folder.
+/// Each job's JSON answer (its payload, where the command has one), from one `alsem batch` on a project
+/// holding `source`. `WS` in a job stands for the project's folder.
 fn answers(source: &str, jobs: &[Vec<&str>]) -> Vec<serde_json::Value> {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
@@ -653,7 +653,8 @@ fn answers(source: &str, jobs: &[Vec<&str>]) -> Vec<serde_json::Value> {
     (0..jobs["jobs"].as_array().unwrap().len())
         .map(|i| {
             let text = std::fs::read_to_string(out_dir.join(format!("0.{i}.stdout"))).unwrap();
-            serde_json::from_str::<serde_json::Value>(&text).unwrap()["payload"].take()
+            let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            v.get_mut("payload").map(|p| p.take()).unwrap_or(v)
         })
         .collect()
 }
@@ -1396,6 +1397,599 @@ fn a_check_that_a_run_without_a_user_gets_past_leaves_the_witness() {
         })
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Methods of table "GT Row", the last one of "GT Own", which has a variable `IsTemporary`: how each is
+/// called, on a stored record and on a temporary one, its text, and whether its table is written.
+const TABLE_METHODS: &[(&str, &str, &str)] = &[
+    (
+        "Err()",
+        "() begin if not IsTemporary then Error('x'); Insert(); end;",
+        "no",
+    ),
+    (
+        "IsFalse()",
+        "() begin if IsTemporary() = false then Error('x'); Insert(); end;",
+        "no",
+    ),
+    (
+        "Exits()",
+        "() begin if not IsTemporary then begin exit; end; Rec.DeleteAll(); end;",
+        "no",
+    ),
+    (
+        "Caption()",
+        "() begin if not IsTemporary then Error('%1', TableCaption); Insert(); end;",
+        "no",
+    ),
+    (
+        "WithRec()",
+        "() begin if not Rec.IsTemporary() then Error('x'); Insert(); end;",
+        "no",
+    ),
+    // What the `Error` is given only has the name of a method that writes, or writes another record.
+    (
+        "NamesField()",
+        "() begin if not Rec.IsTemporary() then Error('%1', FieldCaption(\"Delete\")); Insert(); end;",
+        "no",
+    ),
+    (
+        "ReadsField()",
+        "() begin if not Rec.IsTemporary() then Error('%1 %2', Rec.K, Rec.\"Delete\"); Insert(); end;",
+        "no",
+    ),
+    (
+        "NamesLabel()",
+        "() var Rename: Label 'x'; begin if not Rec.IsTemporary() then Error('%1', Rename); Insert(); end;",
+        "no",
+    ),
+    (
+        "OtherWrites()",
+        "() var B: Record \"GT Row\" temporary; begin if not Rec.IsTemporary() then Error('%1', B.Delete()); Insert(); end;",
+        "no",
+    ),
+    // The stored record is written before the error.
+    (
+        "ErrorWrites()",
+        "() begin if not IsTemporary then Error('%1', Delete()); Insert(); end;",
+        "yes",
+    ),
+    (
+        "Before()",
+        "() begin Insert(); if not IsTemporary then Error('x'); end;",
+        "yes",
+    ),
+    // It gets past the guard.
+    (
+        "AndFlag()",
+        "() begin if not IsTemporary and (V = 1) then Error('x'); Insert(); end;",
+        "yes",
+    ),
+    (
+        "InIf()",
+        "() begin if V = 1 then if not IsTemporary then Error('x'); Insert(); end;",
+        "yes",
+    ),
+    (
+        "IfNot()",
+        "() begin if\n#if X\nnot\n#endif\nIsTemporary then Error('x'); Insert(); end;",
+        "yes",
+    ),
+    (
+        "IfAround()",
+        "() begin\n#if X\nif not IsTemporary then Error('x');\n#endif\nInsert(); end;",
+        "yes",
+    ),
+    // The guard speaks of another record.
+    (
+        "OtherRow()",
+        "() var R: Record \"GT Row\"; begin if not IsTemporary then Error('x'); R.Insert(); end;",
+        "yes",
+    ),
+    (
+        "OwnRec(S)",
+        "(var Rec: Record \"GT Row\") begin if not IsTemporary then Error('x'); Rec.Insert(); end;",
+        "yes",
+    ),
+    // In one arm only, and each arm closes the body itself.
+    (
+        "ArmBare()",
+        "()\nbegin\n#if X\nif not IsTemporary then Error('x');\nend;\n#else\nInsert();\nend;\n#endif",
+        "yes",
+    ),
+    (
+        "ArmRec()",
+        "()\nbegin\n#if X\nif not Rec.IsTemporary() then Error('x');\nend;\n#else\nRec.Insert();\nend;\n#endif",
+        "yes",
+    ),
+    // The guard stands before the `#if` that splits the rest, so it holds in every build.
+    (
+        "BeforeArm()",
+        "()\nbegin\nif not Rec.IsTemporary() then Error('x');\n#if X\nend;\n#else\nRec.Insert();\nend;\n#endif",
+        "no",
+    ),
+    // Right is `no`, but the guard isn't the body's first statement: a group stands before it.
+    (
+        "ClosedIf()",
+        "()\nbegin\n#if X\n#endif\nif not Rec.IsTemporary() then Error('x');\nRec.Insert();\nend;",
+        "yes",
+    ),
+    // Another `IsTemporary`.
+    (
+        "OwnParam(true)",
+        "(IsTemporary: Boolean) begin if not IsTemporary then Error('x'); Insert(); end;",
+        "yes",
+    ),
+    (
+        "OwnGlobal()",
+        "() begin if not IsTemporary then Error('x'); Insert(); end;",
+        "yes",
+    ),
+];
+
+/// ENG-759: a table's own method may write the guard without `Rec`.
+///
+/// DISCRIMINATION: without the bare form `Err`, `IsFalse`, `Exits` and `Caption` fail; without its check of
+/// the names the `Own…` rows say `no`; without the place of an operation (`after_guard`) `ErrorWrites` does;
+/// without the look for a directive before the guard `ArmBare` and `ArmRec` do.
+#[test]
+fn a_table_methods_guard_needs_no_rec() {
+    let ((_, own, _), row) = TABLE_METHODS.split_last().unwrap();
+    let (mut methods, mut calls) = (String::new(), String::new());
+    for (call, text, _) in row {
+        let name = call.split('(').next().unwrap();
+        writeln!(methods, "    procedure {name}{text}").unwrap();
+        write!(calls, "S.{call}; T.{call}; ").unwrap();
+    }
+    let s = format!(
+        "table 50100 \"GT Row\"
+{{
+    fields {{ field(1; K; Integer) {{ }} field(2; V; Integer) {{ }} field(3; \"Delete\"; Integer) {{ }} }}
+    keys {{ key(PK; K) {{ }} }}
+{methods}}}
+table 50101 \"GT Own\"
+{{
+    {FIELDS}
+    var IsTemporary: Boolean;
+    procedure Set() begin IsTemporary := true; end;
+    procedure OwnGlobal{own}
+}}
+codeunit 50100 \"GT Calls\"
+{{
+    procedure Stored() var S: Record \"GT Row\"; T: Record \"GT Row\" temporary; O: Record \"GT Own\";
+    begin {calls}O.Set(); O.OwnGlobal(); end;
+}}
+"
+    );
+    let asked: Vec<(String, String)> = (TABLE_METHODS.iter())
+        .map(|(call, ..)| {
+            let name = call.split('(').next().unwrap();
+            let table = if name == "OwnGlobal" {
+                "GT Own"
+            } else {
+                "GT Row"
+            };
+            (format!("{table}::{name}"), format!("writes-table:{table}"))
+        })
+        .collect();
+    let jobs: Vec<Vec<&str>> = (asked.iter())
+        .map(|(routine, question)| vec!["prove", "WS", routine, question])
+        .collect();
+    let mut wrong = Vec::new();
+    for ((call, _, want), got) in TABLE_METHODS.iter().zip(answers(&s, &jobs)) {
+        let got = got["result"]["answer"].as_str().unwrap_or("no answer");
+        if got != *want {
+            wrong.push(format!("{call}: {got}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a method of table "GT Buf" does after `if not IsTemporary then Error('x');`, and the answer for
+/// "GT Log", which a subscriber writes unless the inserted record is temporary.
+const HANDS_ON: &[(&str, &str, &str)] = &[
+    ("Direct", "Insert();", "no"),
+    ("Helper", "SetV(); Clear(Rec); Insert();", "no"),
+    ("Calls", "Put();", "no"),
+    ("CallsRec", "Rec.Put();", "no"),
+    ("CallsTwo", "Mid();", "no"),
+    ("Passes", "PutArg(Rec);", "no"),
+    ("PassesOut", "C.Put(Rec);", "no"),
+    // A codeunit's own procedure with the name of a record method.
+    ("ByCopy", "C.Copy(Rec);", "no"),
+    ("Raises", "OnFill(Rec);", "no"),
+    ("Triggers", "Delete(true);", "no"),
+    ("Validates", "Validate(V, 1);", "no"),
+    ("Stored", "B.Insert();", "yes"),
+];
+
+/// ENG-759: a bare guard holds for the record that the method hands on, and for no other. What the guard's
+/// own `Error` reads is the stored record.
+///
+/// DISCRIMINATION: without the bare form every `no` row says `unknown`; without the place of an operation
+/// (`after_guard`) `Count` is "temporary".
+#[test]
+fn a_bare_guard_holds_for_the_record_handed_on() {
+    let mut methods = String::new();
+    for (name, after, _) in HANDS_ON {
+        writeln!(
+            methods,
+            "    procedure {name}() var C: Codeunit \"GT Cod\"; B: Record \"GT Buf\"; begin if not IsTemporary then Error('x'); {after} end;"
+        )
+        .unwrap();
+    }
+    let s = format!(
+        "table 50100 \"GT Log\" {{ {FIELDS} }}
+table 50101 \"GT Buf\"
+{{
+    fields {{ field(1; K; Integer) {{ }} field(2; V; Integer) {{ trigger OnValidate() begin Insert(); end; }} }}
+    keys {{ key(PK; K) {{ }} }}
+    trigger OnDelete() begin Insert(); end;
+{methods}
+    procedure Counts() begin if not IsTemporary then Error('%1', Count()); Insert(); end;
+    procedure SetV() begin V := 1; end;
+    procedure Put() begin Insert(); end;
+    procedure Mid() begin Put(); end;
+    procedure PutArg(var R: Record \"GT Buf\") begin R.Insert(); end;
+    [IntegrationEvent(false, false)]
+    procedure OnFill(var R: Record \"GT Buf\") begin end;
+}}
+codeunit 50100 \"GT Cod\"
+{{
+    procedure Put(var R: Record \"GT Buf\") begin R.Insert(); end;
+    procedure Copy(var R: Record \"GT Buf\") begin R.Insert(); end;
+}}
+codeunit 50101 \"GT Sub\"
+{{
+    [EventSubscriber(ObjectType::Table, Database::\"GT Buf\", 'OnFill', '', false, false)]
+    local procedure Fill(var R: Record \"GT Buf\") begin R.Insert(); end;
+    [EventSubscriber(ObjectType::Table, Database::\"GT Buf\", 'OnAfterInsertEvent', '', false, false)]
+    local procedure LogIt(var Rec: Record \"GT Buf\") var L: Record \"GT Log\";
+    begin if Rec.IsTemporary() then exit; L.Insert(); end;
+}}
+"
+    );
+    let routines: Vec<String> = (HANDS_ON.iter())
+        .map(|(name, ..)| format!("GT Buf::{name}"))
+        .collect();
+    let mut jobs: Vec<Vec<&str>> = (routines.iter())
+        .map(|routine| vec!["prove", "WS", routine, "writes-table:GT Log"])
+        .collect();
+    jobs.push(vec![
+        "query",
+        "effects",
+        "WS",
+        "--routine",
+        "GT Buf::Counts",
+        "--all",
+    ]);
+    let mut got = answers(&s, &jobs);
+    let reads = got.pop().unwrap();
+    let count = (reads["effects"].as_array().unwrap().iter()).find(|e| e["op"] == "Count");
+    let mut wrong = Vec::new();
+    if count.unwrap()["tempState"] != "caller-dependent (Rec)" {
+        wrong.push(format!("Count: {}", count.unwrap()["tempState"]));
+    }
+    for ((name, _, want), got) in HANDS_ON.iter().zip(got) {
+        let got = got["result"]["answer"].as_str().unwrap_or("no answer");
+        if got != *want {
+            wrong.push(format!("{name}: {got}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A table method's first statement, which writes the stored record if `COND` holds. `REC` is `Rec.` or nothing.
+const WRITES_IN_THE_GUARD: &[(&str, &str)] = &[
+    ("InError", "if COND then Error('%1', RECDelete());"),
+    ("InExit", "if COND then exit(RECDelete());"),
+    (
+        "InBlock",
+        "if COND then begin RECDelete(); Error('x'); end;",
+    ),
+    (
+        "IfAround",
+        "\n#if X\nif COND then Error('%1', RECDelete());\n#endif\n",
+    ),
+];
+
+/// ENG-759: what stands inside a guard is done to the stored record: the answer is that of the same line with
+/// another condition. After the guard the record is temporary.
+///
+/// DISCRIMINATION: without the place of an operation (`after_guard`) both `InError` rows say `no`.
+#[test]
+fn a_write_inside_the_guard_is_a_write_of_the_stored_record() {
+    let (mut methods, mut calls, mut names) = (String::new(), String::new(), Vec::new());
+    let mut add = |name: String, body: String| {
+        writeln!(methods, "    procedure {name}(): Boolean begin {body} end;").unwrap();
+        write!(calls, "if S.{name}() then; ").unwrap();
+        names.push(format!("GT Row::{name}"));
+    };
+    for (form, rec) in [("Rec", "Rec."), ("Bare", "")] {
+        let guard = format!("not {rec}IsTemporary()");
+        for (name, text) in WRITES_IN_THE_GUARD {
+            let text = text.replace("REC", rec);
+            add(format!("{name}{form}"), text.replace("COND", &guard));
+            add(format!("{name}{form}Twin"), text.replace("COND", "V = 1"));
+        }
+        let after = format!("if {guard} then Error('%1', {rec}Count()); {rec}Delete();");
+        add(format!("After{form}"), after);
+    }
+    let s = format!(
+        "table 50100 \"GT Row\"
+{{
+    {FIELDS}
+{methods}}}
+codeunit 50100 \"GT Calls\"
+{{
+    procedure Stored() var S: Record \"GT Row\";
+    begin {calls}end;
+}}
+"
+    );
+    let jobs: Vec<Vec<&str>> = (names.iter())
+        .map(|routine| vec!["prove", "WS", routine, "writes-table:GT Row"])
+        .collect();
+    let got: Vec<String> = (answers(&s, &jobs).iter())
+        .map(|a| a["result"]["answer"].as_str().unwrap_or("no answer").into())
+        .collect();
+    let of = |name: &str| got[names.iter().position(|n| n == name).unwrap()].as_str();
+    let mut wrong = Vec::new();
+    for (name, answer) in names.iter().zip(&got) {
+        let want = if name.contains("After") {
+            "no"
+        } else if name.ends_with("Twin") {
+            "yes"
+        } else {
+            of(&format!("{name}Twin"))
+        };
+        if answer != want {
+            wrong.push(format!("{name}: {answer}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// ENG-759: an `#if` before the guard takes nothing away where every build that has the table has the guard as
+/// its first statement.
+///
+/// DISCRIMINATION: with the look for a directive in every body, not only in one whose arms are lost, both say `yes`.
+#[test]
+fn a_guard_that_every_build_of_its_table_has_holds_after_an_if() {
+    let s = format!(
+        "#if X
+table 50100 \"GT Row\"
+{{
+    {FIELDS}
+    procedure Same()
+    begin
+#if X
+        if not Rec.IsTemporary() then Error('x');
+#endif
+        Rec.Insert();
+    end;
+    procedure DeadArm()
+    begin
+#if not X
+        Message('old');
+#endif
+        if not Rec.IsTemporary() then Error('x');
+        Rec.Insert();
+    end;
+}}
+codeunit 50100 \"GT Calls\"
+{{
+    procedure CallSame() var S: Record \"GT Row\"; begin S.Same(); end;
+    procedure CallDeadArm() var S: Record \"GT Row\"; begin S.DeadArm(); end;
+}}
+#endif
+"
+    );
+    let jobs: Vec<Vec<&str>> = ["GT Calls::CallSame", "GT Calls::CallDeadArm"]
+        .map(|routine| vec!["prove", "WS", routine, "writes-table:GT Row"])
+        .into();
+    let got: Vec<String> = (answers(&s, &jobs).iter())
+        .map(|a| a["result"]["answer"].as_str().unwrap_or("no answer").into())
+        .collect();
+    assert_eq!(got, ["no", "no"]);
+}
+
+/// ENG-759: a bare `IsTemporary` is a guard in a table only. In a codeunit the name is the codeunit's own
+/// procedure. A table extension's method answers `yes` as before, though `no` is right: a stored record stops
+/// at the line there too.
+///
+/// DISCRIMINATION: with the bare form in every object both say `no`.
+#[test]
+fn a_bare_guard_counts_in_a_table_only() {
+    let s = format!(
+        "table 50100 \"GT Row\" {{ {FIELDS} }}
+tableextension 50102 \"GT Row Ext\" extends \"GT Row\"
+{{
+    procedure Ext() begin if not IsTemporary then Error('x'); Insert(); end;
+}}
+codeunit 50101 \"GT Run\"
+{{
+    TableNo = \"GT Row\";
+    trigger OnRun() begin if not IsTemporary() then Error('x'); Rec.Insert(); end;
+    procedure IsTemporary(): Boolean begin exit(Done); end;
+    procedure Set() begin Done := true; end;
+    var Done: Boolean;
+}}
+codeunit 50100 \"GT Calls\"
+{{
+    procedure Stored() var S: Record \"GT Row\"; C: Codeunit \"GT Run\"; begin S.Ext(); C.Set(); C.Run(S); end;
+}}
+"
+    );
+    let jobs: Vec<Vec<&str>> = ["GT Row Ext::Ext", "GT Run::OnRun"]
+        .map(|routine| vec!["prove", "WS", routine, "writes-table:GT Row"])
+        .into();
+    let got: Vec<String> = (answers(&s, &jobs).iter())
+        .map(|a| a["result"]["answer"].as_str().unwrap_or("no answer").into())
+        .collect();
+    assert_eq!(got, ["yes", "yes"]);
+}
+
+/// ENG-759: a method that deletes the stored record in its guard's `Error` writes, so a check called after it
+/// isn't one before the first write, and `explain` doesn't list it. It lists the one called before it.
+///
+/// DISCRIMINATION: without the guard's place in `own_writes` both `After…` rows list the check.
+#[test]
+fn a_check_after_a_write_inside_the_guard_is_not_inherited() {
+    let s = format!(
+        "table 50100 \"GT Row\"
+{{
+    {FIELDS}
+    procedure PutRec() begin if not Rec.IsTemporary() then Error('%1', Rec.Delete()); end;
+    procedure PutBare() begin if not IsTemporary then Error('%1', Delete()); end;
+}}
+codeunit 50100 \"GT Calls\"
+{{
+    procedure AfterRec() var R: Record \"GT Row\"; begin R.Get(1); R.PutRec(); Check(R); R.Modify(); end;
+    procedure AfterBare() var R: Record \"GT Row\"; begin R.Get(1); R.PutBare(); Check(R); R.Modify(); end;
+    procedure Before() var R: Record \"GT Row\"; begin R.Get(1); Check(R); R.PutRec(); R.Modify(); end;
+    local procedure Check(var R: Record \"GT Row\") begin if R.V = 0 then Error('GT check'); end;
+}}
+"
+    );
+    let names = ["AfterRec", "AfterBare", "Before"].map(|n| format!("GT Calls::{n}"));
+    let jobs: Vec<Vec<&str>> = (names.iter())
+        .map(|routine| vec!["explain", "WS", "--routine", routine])
+        .collect();
+    let lists_it: Vec<bool> = (answers(&s, &jobs).iter())
+        .map(|a| {
+            let mut found = Vec::new();
+            inherited(a, &mut found);
+            assert!(!found.is_empty(), "no inherited list: {a}");
+            found.iter().any(|v| v.to_string().contains("GT check"))
+        })
+        .collect();
+    assert_eq!(lists_it, [false, false, true]);
+}
+
+fn inherited<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            out.extend(m.get("inherited"));
+            m.values().for_each(|x| inherited(x, out));
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| inherited(x, out)),
+        _ => {}
+    }
+}
+
+/// ENG-759: a guard holds in a body that has no statement tree, since an `#if` splits a block of it, and what
+/// stands inside the guard is still done to the stored record.
+///
+/// DISCRIMINATION: with the guard's end read from the tree, either the `After…` rows lose their `no`, or the
+/// `In…` rows say `no` too.
+#[test]
+fn a_guard_holds_in_a_body_without_a_tree() {
+    const SPLIT: &str =
+        "\n#if X\nif V = 1 then begin\n#else\nif V = 2 then begin\n#endif\nV := 3; end;";
+    let s = format!(
+        "table 50100 \"GT Row\"
+{{
+    {FIELDS}
+    procedure AfterRec() begin if not Rec.IsTemporary() then Error('x'); {SPLIT} Rec.Insert(); end;
+    procedure AfterBare() begin if not IsTemporary then Error('x'); {SPLIT} Insert(); end;
+    procedure InRec() begin if not Rec.IsTemporary() then Error('%1', Rec.Delete()); {SPLIT} end;
+    procedure InBare() begin if not IsTemporary then Error('%1', Delete()); {SPLIT} end;
+}}
+codeunit 50100 \"GT Calls\"
+{{
+    procedure Stored() var S: Record \"GT Row\";
+    begin S.AfterRec(); S.AfterBare(); S.InRec(); S.InBare(); end;
+}}
+"
+    );
+    let names = ["AfterRec", "AfterBare", "InRec", "InBare"].map(|n| format!("GT Row::{n}"));
+    let jobs: Vec<Vec<&str>> = (names.iter())
+        .map(|routine| vec!["prove", "WS", routine, "writes-table:GT Row"])
+        .collect();
+    let got: Vec<String> = (answers(&s, &jobs).iter())
+        .map(|a| a["result"]["answer"].as_str().unwrap_or("no answer").into())
+        .collect();
+    assert_eq!(got, ["no", "no", "yes", "yes"]);
+}
+
+/// ENG-759: `query touches --field` lists what the guard's own `Error` asks of the record as a stored
+/// record's, and what follows the guard as a temporary one's, with and without `Rec`.
+///
+/// DISCRIMINATION: `temp_at` that only asks the variable lists all six as "temporary".
+#[test]
+fn a_field_read_in_the_guard_is_the_stored_records() {
+    let s = format!(
+        "table 50100 \"GT Row\"
+{{
+    {FIELDS}
+    procedure WithRec() begin if not Rec.IsTemporary() then
+        Error('%1 %2', Rec.V, Rec.FieldCaption(V));
+        Rec.V := 1; end;
+    procedure Bare() begin if not IsTemporary then
+        Error('%1 %2', V, FieldCaption(V));
+        V := 1; end;
+}}
+"
+    );
+    let ask = vec![
+        "query", "touches", "WS", "--table", "GT Row", "--field", "V", "--all",
+    ];
+    let got = answers(&s, &[ask]);
+    let mut got: Vec<String> = (got[0]["fieldTouches"].as_array().unwrap().iter())
+        .map(|t| format!("{} {} {}", t["site"]["line"], t["kind"], t["tempState"]).replace('"', ""))
+        .collect();
+    got.sort();
+    let want = [
+        "5 metadata persistent",
+        "5 read persistent",
+        "6 write temporary",
+        "8 metadata persistent",
+        "8 read persistent",
+        "9 write temporary",
+    ];
+    assert_eq!(got, want);
+}
+
+/// ENG-759: the guard speaks only of its own record, and only where a stored one can exist. Another record in
+/// its `Error` keeps its own state, and a `TableType = Temporary` table has no stored records.
+///
+/// DISCRIMINATION: `temp_at` that takes every record in the guard for the stored one makes "GT Row"
+/// "persistent"; one that doesn't ask for the table's type, "GT Draft".
+#[test]
+fn a_guard_says_nothing_of_another_record_or_of_a_temporary_table() {
+    let s = format!(
+        "table 50100 \"GT Row\"
+{{
+    {FIELDS}
+    procedure Beside()
+    var Own: Record \"GT Row\" temporary;
+    begin if not IsTemporary then
+        Error('%1', Own.V);
+    end;
+}}
+table 50101 \"GT Draft\"
+{{
+    TableType = Temporary;
+    {FIELDS}
+    procedure Bare() begin if not IsTemporary then
+        Error('%1', V);
+    end;
+}}
+"
+    );
+    let tables = ["GT Row", "GT Draft"];
+    let asks = tables.map(|t| {
+        vec![
+            "query", "touches", "WS", "--table", t, "--field", "V", "--all",
+        ]
+    });
+    for (table, got) in tables.iter().zip(answers(&s, &asks)) {
+        let got: Vec<String> = (got["fieldTouches"].as_array().unwrap().iter())
+            .map(|t| format!("{} {}", t["kind"], t["tempState"]).replace('"', ""))
+            .collect();
+        assert_eq!(got, ["read temporary"], "{table}");
+    }
 }
 
 /// `prove … writes-table` gives each row's answer, and `query effects` lists the table as written unless

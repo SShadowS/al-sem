@@ -167,7 +167,10 @@ use crate::program::model::workspace::{Model, ModelRoutine, table_by_id_preferri
 /// 52 (ENG-1307): a routine whose `Rec` or `xRec` is another record in another build has partial coverage.
 /// 53 (ENG-1303): an HTTP call whose method a parameter chooses goes by the value that a caller
 /// passes, so a routine may lose the key `HTTP|` or an inherited HTTP fact.
-pub const SUMMARY_SCHEMA: u32 = 53;
+/// 54 (ENG-759): a table's own `if not IsTemporary then Error(...)` makes what follows temporary; what a
+/// guard's own `Error` does, with or without `Rec.`, counts as done to a stored record; and a guard in
+/// one `#if` arm only is none. So a write may change its class and a routine's effects may shrink or grow.
+pub const SUMMARY_SCHEMA: u32 = 54;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

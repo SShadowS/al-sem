@@ -329,7 +329,7 @@ mod tests {
             member_detail: None,
             originating_object: None,
             enclosing_member_range: None,
-            entry_temp_guard_receiver: None,
+            entry_temp_guard: None,
             table_event_exits: Default::default(),
             varying_line: None,
             declarations_vary: false,

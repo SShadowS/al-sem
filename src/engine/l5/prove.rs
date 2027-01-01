@@ -1047,7 +1047,7 @@ fn names_a_known_table(model: &crate::program::model::workspace::Model, query: &
 
 /// The reason of an answer about a table that [`names_a_known_table`] does not find.
 fn no_table_of_that_name(model: &crate::program::model::workspace::Model) -> String {
-    let mut said = "no table of the program has that name or number".to_string();
+    let mut said = "no table of the loaded apps has that name or number".to_string();
     if let Some(why) = model.events.graph.lost_code.may_hold_the_name() {
         said = format!("{said}; {why}");
     }
@@ -1106,13 +1106,14 @@ fn resource_name_matches(detail: &[(String, String)], query: &str) -> bool {
 }
 
 /// [`resource_name_matches`]'s rule over one resource: its display, or the
-/// trailing segment of its id, equals `query` case-insensitively.
+/// trailing segment of its id, equals `query` case-insensitively, without the
+/// spaces around it ([`tables_named`] finds the table without them too).
 pub(crate) fn name_or_id_matches(
     resource_display: Option<&str>,
     resource_id: Option<&str>,
     query: &str,
 ) -> bool {
-    let target = query.fold_identifier();
+    let target = query.trim().fold_identifier();
     if let Some(disp) = resource_display
         && disp.fold_identifier() == target
     {
@@ -5511,12 +5512,17 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     let parsed_question = parse_question(question_text)
         .ok_or_else(|| format!("prove: unknown question '{}'", question_text))?;
     // G40: a table the model does not know answers nothing. Matching no write
-    // would read as a proven `no`.
-    if let ProveQuestion::WritesTable { table } = &parsed_question
+    // would read as a proven `no`. ENG-1366: nor does matching no error of `--table`.
+    let asked_table = match (&parsed_question, &slice) {
+        (ProveQuestion::WritesTable { table }, _) => Some((table, question_text.to_string())),
+        (_, Some(s)) => (s.request.table.as_ref()).map(|t| (t, format!("--table {t}"))),
+        _ => None,
+    };
+    if let Some((table, asked)) = asked_table
         && !names_a_known_table(resolved, table)
     {
         return Err(format!(
-            "prove: unknown table '{table}' in '{question_text}': {}",
+            "prove: unknown table '{table}' in '{asked}': {}",
             no_table_of_that_name(resolved)
         ));
     }
