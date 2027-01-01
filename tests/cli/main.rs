@@ -316,6 +316,7 @@ mod cli_eng1331_http_places;
 mod cli_eng1343_digits_after_a_namespace;
 mod cli_eng135_platform_writers;
 mod cli_eng1370_every_way;
+mod cli_eng1379_system_fields;
 mod cli_eng15_ext_triggers;
 mod cli_eng165_commit_between;
 mod cli_eng168_focus;

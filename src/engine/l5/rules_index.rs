@@ -41,7 +41,7 @@ use crate::program::body::features::PAnchor;
 use crate::program::body::rules::{ConditionAtom, Stops};
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{
-    Model, ModelRoutine, ModelTable, table_by_id_preferring_real,
+    Model, ModelRoutine, ModelTable, SYSTEM_FIELDS, table_by_id_preferring_real,
 };
 
 /// The index: one entry per written field, sorted by table id, then field.
@@ -182,9 +182,12 @@ fn linked(
         tables.get(rv.table_id.as_deref()?).copied()
     };
     // Not one that the table only may have, or has in some builds: elsewhere the name could be a procedure.
+    // The platform's own are in every table. Of one that isn't loaded, a procedure of the name isn't known here.
     let is_field = |(var, name): &(String, String)| {
+        let name = field_key(name);
         table(var).is_some_and(|t| {
-            (t.fields.iter()).any(|f| !f.conditional && field_key(&f.name) == field_key(name))
+            (t.fields.iter()).any(|f| !f.conditional && field_key(&f.name) == name)
+                || SYSTEM_FIELDS.iter().any(|(system, ..)| *system == name)
         })
     };
     // `C.F := 1` calls a procedure `F` (ENG-1346). Only of its own app's tables is every procedure known here.
