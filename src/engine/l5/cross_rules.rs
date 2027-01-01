@@ -1961,6 +1961,8 @@ fn own_writes(r: &ModelRoutine) -> Vec<&PAnchor> {
                 (crate::engine::l5::op_classification::is_db_write(&op.op) || op.op == "Validate")
                     && !is_known_temp(op, r)
                     && (crate::record_ops::link_write_ignores_temp(&op.op)
+                        // ENG-759: the variable's mark speaks of what follows the guard.
+                        || r.in_entry_guard(&op.record_variable_name, &op.source_anchor)
                         || !temp_var(&op.record_variable_name))
             })
             .map(|op| &op.source_anchor),

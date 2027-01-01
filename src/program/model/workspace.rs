@@ -1401,7 +1401,7 @@ pub struct ModelRoutine {
     /// says nothing about the caller's record: after an `exit` the caller goes on.
     /// `None` for any other shape (conservative — detectors keep firing).
     /// Additive — `ModelRoutine` is NOT Serialize-derived, never reaches a golden.
-    pub entry_temp_guard_receiver: Option<String>,
+    pub entry_temp_guard: Option<Box<crate::program::body::ir_walk::EntryTempGuard>>,
     /// What the routine exits on before anything else runs, when it is a
     /// table-event subscriber's guard: `if Rec.IsTemporary() then exit;`,
     /// `if not RunTrigger then exit;`
@@ -1685,6 +1685,18 @@ impl ModelRoutine {
     #[must_use]
     pub fn widest_access(&self) -> Option<&'static str> {
         self.access.widest
+    }
+
+    /// ENG-759: whether `at` stands in the entry guard for the record `name`: what is done there is done to a
+    /// stored record, whatever the variable's own state says of the rest of the body.
+    pub(crate) fn in_entry_guard(
+        &self,
+        name: &str,
+        at: &crate::program::body::features::PAnchor,
+    ) -> bool {
+        (self.entry_temp_guard.as_ref()).is_some_and(|g| {
+            name.trim_matches('"').eq_fold_identifier(&g.receiver) && !g.is_before(at)
+        })
     }
 
     /// ENG-1026: whether the `#if` arms of its body split a block: it has no statement tree, and its
@@ -3160,21 +3172,21 @@ fn project_ir(
             // <X> temporary for the rest of the body; `record_types.rs` consumes this.
             // Computed AFTER global promotion so a guarded object-global
             // receiver also qualifies.
-            let entry_temp_guard_receiver =
-                crate::program::body::ir_walk::ir_entry_temp_guard_receiver(
-                    ir_file,
-                    source,
-                    oi,
-                    ir_routine,
-                    parenless_calls,
-                )
-                .filter(|receiver| {
-                    receiver == "rec"
-                        || receiver == "xrec"
-                        || record_variables
-                            .iter()
-                            .any(|rv| rv.name.eq_fold_identifier(receiver))
-                });
+            let entry_temp_guard = crate::program::body::ir_walk::ir_entry_temp_guard(
+                ir_file,
+                source,
+                oi,
+                ir_routine,
+                parenless_calls,
+            )
+            .filter(|guard| {
+                guard.receiver == "rec"
+                    || guard.receiver == "xrec"
+                    || record_variables
+                        .iter()
+                        .any(|rv| rv.name.eq_fold_identifier(&guard.receiver))
+            })
+            .map(Box::new);
             let record_operations: Vec<ModelRecordOperation> = features
                 .record_operations
                 .iter()
@@ -3652,7 +3664,7 @@ fn project_ir(
                 member_detail,
                 originating_object,
                 enclosing_member_range,
-                entry_temp_guard_receiver,
+                entry_temp_guard,
                 table_event_exits: crate::program::table_event_guard::subscriber_entry_exits(
                     ir_file, source, ir_routine,
                 ),
@@ -4311,7 +4323,7 @@ fn rewrite_routine_site_ids(r: &mut ModelRoutine, f: &dyn Fn(&str) -> String) {
         member_detail: _,
         originating_object: _,
         enclosing_member_range: _,
-        entry_temp_guard_receiver: _,
+        entry_temp_guard: _,
         table_event_exits: _,
         varying_line: _,
         declarations_vary: _,
@@ -5385,8 +5397,8 @@ fn drop_guards_by_own_names(
         {
             std::sync::Arc::make_mut(tree).drop_temporary_exit_guards(&is_own);
         }
-        if own_error || row.entry_temp_guard_receiver.as_deref().is_some_and(is_own) {
-            row.entry_temp_guard_receiver = None;
+        if own_error || (row.entry_temp_guard.as_ref()).is_some_and(|g| is_own(&g.receiver)) {
+            row.entry_temp_guard = None;
         }
     }
 }

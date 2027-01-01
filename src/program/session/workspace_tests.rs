@@ -242,10 +242,10 @@ fn model_fingerprint_sees_one_field_of_one_routine() {
         .routines
         .last_mut()
         .expect("precondition: routines");
-    last.entry_temp_guard_receiver = Some(match last.entry_temp_guard_receiver.take() {
-        Some(s) => format!("{s}-tls80"),
-        None => "tls80".to_string(),
-    });
+    last.entry_temp_guard = Some(Box::new(crate::program::body::ir_walk::EntryTempGuard {
+        receiver: "tls80".to_string(),
+        end: (0, 0),
+    }));
     assert_ne!(fp, model_fingerprint(&b), "one field of the last routine");
 
     let mut c =

@@ -7,7 +7,7 @@
 //! workspace defines no preprocessor symbol and the engine chooses no configuration (L22), so every arm
 //! is a build that may ship. Each routine's comment says which build runs the call named "live".
 
-use crate::program::body::features::PCallSite;
+use crate::program::body::features::{PCallSite, temp_state_suppresses};
 use crate::program::model::program_calls::assemble_and_resolve_inline_program_default;
 use crate::program::model::workspace::{Model, ModelRoutine};
 
@@ -1251,4 +1251,53 @@ fn eng14_a6_untrusted_routines_claim_nothing() {
         routine(&m, "Straight").has_branching,
         "Straight: an untrusted routine is never read as straight-line"
     );
+}
+
+/// ENG-759: after a parse error the text proves nothing, so the body's entry guard says nothing either: no
+/// record in it is known temporary, before the guard's end or after it.
+#[test]
+fn an_entry_guard_says_nothing_in_a_body_with_a_parse_error() {
+    let src = r#"table 50342 "Eng759 Torn"
+{
+    fields { field(1; K; Integer) { } field(2; V; Integer) { } }
+    procedure Guarded()
+    begin
+        if not Rec.IsTemporary() then Error('%1', Rec.Count());
+        V := (1 + );
+        Rec.Insert();
+    end;
+
+    procedure Bare()
+    begin
+        if not IsTemporary then Error('%1', Rec.Count());
+        V := (1 + );
+        Rec.Insert();
+    end;
+
+    procedure NoGuard()
+    begin
+        V := (1 + );
+        Rec.Insert();
+    end;
+}
+"#;
+    let m = assemble_and_resolve_inline_program_default(
+        &[("Torn.Table.al".to_string(), src.to_string())],
+        "e1400000-0000-4000-8000-000000000759",
+    );
+    let temporary = |name: &str| -> Vec<(String, bool)> {
+        let r = routine(&m, name);
+        assert!(r.statement_tree.is_none(), "{name}: precondition, no tree");
+        (r.record_operations.iter())
+            .map(|o| {
+                let temporary = temp_state_suppresses(o.temp_state.get(r));
+                (o.op.clone(), temporary)
+            })
+            .collect()
+    };
+    for name in ["Guarded", "Bare"] {
+        let want = ["Count", "Insert"].map(|op| (op.to_string(), false));
+        assert_eq!(temporary(name), want, "{name}");
+    }
+    assert_eq!(temporary("NoGuard"), [("Insert".to_string(), false)]);
 }

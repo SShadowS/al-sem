@@ -573,6 +573,16 @@ pub fn field_touches<'m>(
             });
         };
 
+        // ENG-759: the variable's state speaks of what follows the routine's entry guard; what stands in the
+        // guard's `Error` runs for a stored record (a `TableType = Temporary` table has none).
+        let temp_at = |rv: &ModelRecordVariable, at: &PAnchor| {
+            if !table.is_temporary && r.in_entry_guard(&rv.name, at) {
+                TempClass::Persistent
+            } else {
+                TempClass::of(Some(&rv.temp_state))
+            }
+        };
+
         // Field accesses, explicit and through the implicit record (the one
         // definition the field writers read too).
         for (fa, source) in r.field_access_sites() {
@@ -594,7 +604,7 @@ pub fn field_touches<'m>(
             push(
                 &fa.source_anchor,
                 uses,
-                TempClass::of(Some(&rv.temp_state)),
+                temp_at(rv, &fa.source_anchor),
                 candidate,
                 source,
                 &fa.record_variable_name,
@@ -771,7 +781,7 @@ pub fn field_touches<'m>(
             push(
                 &cs.source_anchor,
                 vec![use_],
-                TempClass::of(Some(&rv.temp_state)),
+                temp_at(rv, &cs.source_anchor),
                 candidate,
                 method,
                 record,

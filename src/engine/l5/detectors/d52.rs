@@ -78,7 +78,7 @@ pub fn detect_d52(
                 skipped_known_temp += 1;
                 continue;
             }
-            if routine.entry_temp_guard_receiver.as_deref() == Some(var_key.as_str()) {
+            if (routine.entry_temp_guard.as_ref()).is_some_and(|g| g.receiver == var_key) {
                 skipped_entry_guard += 1;
                 continue;
             }

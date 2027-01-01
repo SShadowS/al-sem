@@ -1656,6 +1656,24 @@ All of these are in 3.1.0 too.
   implements an interface's member, an event subscriber, a trigger, a test or its handler, and any routine
   that code the analysis cannot follow may call. One caller with a stored record is a `yes`, as before.
 
+### Fixed (ENG-759: a table's own method that refuses a stored record)
+
+- In a table, `if not IsTemporary then Error(...)` (or `exit`) as a procedure's or trigger's first statement
+  now counts as a guard, as the same line with `Rec.IsTemporary()` did. Such a method raises an error for a
+  stored record before it writes, so it writes temporary records only, but
+  `prove ... writes-table:<its table>` said `yes`, or `unknown` as for `Bank Pmt. Appl. Rule::LoadRules` in
+  the Base Application. It says `no` now, unless the method also writes another record of that table, and
+  `d1` and `d33` no longer report the loops and bulk writes behind such a guard. The bare name doesn't count
+  where a parameter, variable or return value is named `IsTemporary` or `Rec`. In a table extension, page or
+  codeunit the answer stays as it was.
+- **A wrong `no`, also in 3.1.0:** what the guard's own `Error` does to the record, as in
+  `if not Rec.IsTemporary() then Error('%1', Rec.Delete())`, runs for a stored record. It counted as done to a
+  temporary one; now it counts as it would without the guard, also for the checks `explain` lists as coming
+  before the first write. `query touches --field` lists a field that is only read there as a stored record's.
+- **A wrong `no`, not in 3.1.0:** where an `#if` splits the whole rest of a method and only one arm holds the
+  guard, a write in the other arm counted as done to a temporary record, and where an `#if` splits a later
+  block, so did a write in the guard's own `Error`. Both say `yes` again.
+
 ### Fixed (ENG-1090: a routine that exits unless its record is temporary)
 
 - `if not X.IsTemporary() then exit;` as a routine's first statement now counts as a guard, as the same
