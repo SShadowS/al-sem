@@ -5213,25 +5213,61 @@ fn ir_is_temporary_guard(
     }
 }
 
-/// IR port of `entry_temp_guard_receiver_of` (the receiver only — the caller verifies it
+/// What [`ir_entry_temp_guard`] finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryTempGuard {
+    /// The record it speaks of, folded.
+    pub receiver: String,
+    /// The line and column where the guard ends. What stands in it runs for a stored record (ENG-759).
+    /// Kept here, since a body that can't be trusted has a guard and no statement tree.
+    pub end: (u32, u32),
+}
+
+impl EntryTempGuard {
+    /// Whether `at` runs for a temporary record only.
+    #[must_use]
+    pub fn is_before(&self, at: &super::features::PAnchor) -> bool {
+        (at.start_line, at.start_column) >= self.end
+    }
+}
+
+/// IR port of `entry_temp_guard_receiver_of` (the caller verifies that the receiver
 /// is a record var). The guard must be the FIRST body statement. It speaks of the body after it only:
 /// where it exits, the caller goes on, with a record that may be stored (ENG-1090). A `RecordRef` has no
 /// guard: the body may open a stored table with it. Nor has an `Error` that may take an `ErrorInfo`: under
 /// a collecting procedure a collectible one lets the body go on with the stored record (measured).
-pub fn ir_entry_temp_guard_receiver(
+pub fn ir_entry_temp_guard(
     file: &AlFile,
     source: &str,
     object_idx: usize,
     routine: &RoutineDecl,
     bindings: &crate::program::resolve::full::FileBindings,
-) -> Option<String> {
+) -> Option<EntryTempGuard> {
     let body = routine.body?;
     // A leading `#if` group is not the guard: some build may skip it (B2).
     let first = match file.ir.block(body).items.first()? {
         BlockItem::Stmt(s) => *s,
         BlockItem::Preproc(_) => return None,
     };
-    let receiver = ir_is_temporary_guard(file, source, first, false, true)?;
+    // Nor is one after a directive in a block whose arms the lowerer couldn't keep apart, such as arms that
+    // close the body themselves: it may stand in one arm only. An `Unknown` beside it marks such a block.
+    let flat = (file.ir.block(body).items.iter()).any(
+        |i| matches!(i, BlockItem::Stmt(s) if matches!(file.ir.stmt(*s).kind, StmtKind::Unknown)),
+    );
+    let before = file.ir.block(body).origin.byte().start..file.ir.stmt(first).origin.byte().start;
+    if flat && directives(source, before).next().is_some() {
+        return None;
+    }
+    let receiver = ir_is_temporary_guard(file, source, first, false, true).or_else(|| {
+        // ENG-759: a bare `IsTemporary` in a table asks about the table's own record, unless a variable takes
+        // that name or `Rec`. (Where a table declares such a procedure or field, the model drops every guard.)
+        let o = (file.objects.get(object_idx)).filter(|o| o.kind == ObjectKind::Table)?;
+        ir_is_temporary_guard(file, source, first, true, true).filter(|_| {
+            !["IsTemporary", "Rec"]
+                .iter()
+                .any(|n| shadows_implicit_rec(o, routine, true, n))
+        })
+    })?;
     // Asked whatever the name `Error` binds to: a caller's unsettled name blocks no answer about a callee.
     if let StmtKind::If { then_block, .. } = &file.ir.stmt(first).kind
         && let [BlockItem::Stmt(only)] = file.ir.block(*then_block).items.as_slice()
@@ -5261,7 +5297,11 @@ pub fn ir_entry_temp_guard_receiver(
         globals_behind(&file.ir, routine, globals, &receiver)
     };
     refs.extend((seen.iter()).filter_map(|v| is_ref((&v.name, v.ty.as_deref()))));
-    (!refs.contains(&true)).then_some(receiver)
+    let end = file.ir.stmt(first).origin.end;
+    (!refs.contains(&true)).then_some(EntryTempGuard {
+        receiver,
+        end: (end.row, end.column),
+    })
 }
 
 /// ENG-541: does the table's `OnInsert` refuse a real record, in every build? Its FIRST statement is
@@ -7508,7 +7548,7 @@ codeunit 50002 T
         let guard = |src: &str| {
             let f = al_syntax::parse(src);
             let routine = &f.objects[0].routines[0];
-            super::ir_entry_temp_guard_receiver(&f, src, 0, routine, &Default::default())
+            super::ir_entry_temp_guard(&f, src, 0, routine, &Default::default()).map(|g| g.receiver)
         };
         let plain = "        if not Rec.IsTemporary then\n            Error('temp only');\n";
         assert_eq!(guard(&src(plain)).as_deref(), Some("rec"), "precondition");
@@ -7532,8 +7572,7 @@ codeunit 50002 T
             let f = al_syntax::parse(&src);
             let routine = &f.objects[0].routines[0];
             (
-                super::ir_entry_temp_guard_receiver(&f, &src, 0, routine, &Default::default())
-                    .is_some(),
+                super::ir_entry_temp_guard(&f, &src, 0, routine, &Default::default()).is_some(),
                 super::ir_table_expects_temporary(&f, &src, &f.objects[0]),
             )
         };

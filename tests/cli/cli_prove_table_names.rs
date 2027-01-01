@@ -131,6 +131,8 @@ fn writes_table_names_resolve_and_an_unknown_name_is_refused() {
     // tableextension 50700 shares the table's number.
     assert_eq!(answer("ClearPlan", "writes-table:50700"), "yes");
     assert_eq!(answer("ClearPlan", "writes-table:TN Rates p.Day"), "yes");
+    // ENG-1366: a space around the name is no other table (a `no` if only the look-up drops it).
+    assert_eq!(answer("ClearPlan", "writes-table:TN Rates p.Day "), "yes");
 
     // G40: no table of that name: an error, never a `no`.
     let unknown = prove("ClearPlan", "writes-table:TN No Such Table");
@@ -147,4 +149,104 @@ fn writes_table_names_resolve_and_an_unknown_name_is_refused() {
         answer("OnAfterGetRecord", "writes-table:TN Rates p.Day"),
         "yes"
     );
+}
+
+/// ENG-1366: `throws-error --table` finds its table as `writes-table` does, and refuses an unknown one in
+/// the same words.
+/// DISCRIMINATION: without the site's table id the number rows of `Raises` say `no` and the one of `Tries` no `yes`;
+/// without the check in `prove` the unknown names and the unknown number answer.
+#[test]
+fn throws_error_finds_its_table_by_name_or_number_and_refuses_an_unknown_one() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"40404040-0000-4000-8000-000000001366","name":"TN","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("a.al"),
+        r#"table 50401 Bin
+{
+    fields { field(1; No; Integer) { } }
+    keys { key(PK; No) { } }
+}
+table 50403 Shelf
+{
+    fields { field(1; No; Integer) { } }
+    keys { key(PK; No) { } }
+}
+codeunit 50402 Asker
+{
+    Access = Internal;
+
+    procedure Raises()
+    var
+        B: Record Bin;
+    begin
+        B.FieldError(No);
+    end;
+
+    procedure Tests()
+    var
+        B: Record Bin;
+    begin
+        B.TestField(No);
+    end;
+
+    procedure Tries()
+    begin
+        if Put() then;
+    end;
+
+    [TryFunction]
+    local procedure Put()
+    var
+        B: Record Bin;
+    begin
+        if not B.Insert() then;
+    end;
+}
+"#,
+    )
+    .unwrap();
+    let ask = |routine: &str, question: &[&str]| {
+        let args = [&["prove", "ws", routine], question, &["--format", "json"]].concat();
+        alsem(t.path(), &args)
+    };
+    for routine in ["Asker::Raises", "Asker::Tests"] {
+        for (table, want) in [
+            ("Bin", "yes"),
+            ("bin ", "yes"),
+            ("50401", "yes"),
+            ("Shelf", "no"),
+            ("50403", "no"),
+        ] {
+            let out = ask(routine, &["throws-error", "--table", table]);
+            let got = &json(&out, table)["payload"]["result"]["answer"];
+            assert_eq!(got, want, "{routine} --table {table}");
+        }
+    }
+    // A tested write inside a try call raises the platform's refusal, if the caller has a write pending.
+    let tried = |table: &str| {
+        let out = ask("Asker::Tries", &["throws-error", "--table", table]);
+        json(&out, table)["payload"]["result"]["answer"].clone()
+    };
+    assert_eq!(tried("Bin"), "yes");
+    assert_eq!(tried("50401"), tried("Bin"));
+    assert_eq!(tried("50403"), tried("Shelf"));
+    assert_ne!(tried("50403"), "yes");
+    for table in ["Bim", "50499"] {
+        let why = |question: &[&str]| {
+            let out = ask("Asker::Raises", question);
+            assert_eq!(out.status.code(), Some(1), "{table}: {out:?}");
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(said.contains(&format!("unknown table '{table}'")), "{said}");
+            said.rsplit_once("': ").unwrap().1.trim().to_string()
+        };
+        let errors = why(&["throws-error", "--table", table]);
+        assert_eq!(errors, why(&[&format!("writes-table:{table}")]));
+        assert!(errors.contains("no table of the loaded apps"), "{errors}");
+    }
 }

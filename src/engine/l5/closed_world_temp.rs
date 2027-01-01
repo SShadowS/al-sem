@@ -464,9 +464,9 @@ fn rests_on_callers(r: &ModelRoutine, i: u32, table_by_id: &HashMap<&str, &Model
                 && (p.declared_temporary || known_temp_suppresses(v.temp_state_known_value()))
                 && !table.is_some_and(|t| t.is_temporary)
                 && !r
-                    .entry_temp_guard_receiver
-                    .as_deref()
-                    .is_some_and(|g| name_matches(g, &v.name))
+                    .entry_temp_guard
+                    .as_ref()
+                    .is_some_and(|g| name_matches(&g.receiver, &v.name))
         })
     })
 }

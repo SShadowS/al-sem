@@ -494,6 +494,8 @@ pub struct SliceSite {
     pub op_name: Option<String>,
     /// The record operation's table (its name), when it is one and known.
     pub table: Option<String>,
+    /// That table's id. Not serialized: `--table` may name the number (ENG-1366).
+    pub(crate) table_id: Option<String>,
     /// An error site's message; `None` off the errors question.
     pub message: Option<MessageText>,
     pub outcome: Outcome,
@@ -698,6 +700,8 @@ pub(crate) struct SiteFacts<'m> {
     pub(crate) anchor: Option<&'m PAnchor>,
     pub(crate) op_name: Option<String>,
     pub(crate) table: Option<String>,
+    /// The id of `table`.
+    pub(crate) table_id: Option<&'m str>,
 }
 
 pub(crate) fn site_facts<'m>(
@@ -705,15 +709,17 @@ pub(crate) fn site_facts<'m>(
     id: &str,
     table_names: &HashMap<&str, &str>,
 ) -> SiteFacts<'m> {
-    let table_of = |tid: Option<&String>| {
-        tid.and_then(|t| table_names.get(t.as_str()))
-            .map(|n| (*n).to_string())
+    let table_of = |tid: Option<&'m str>| {
+        tid.and_then(|t| Some((t, (*table_names.get(t)?).to_string())))
+            .unzip()
     };
     if let Some(o) = r.record_operations.iter().find(|o| o.id == id) {
+        let (table_id, table) = table_of(o.table_id.as_deref());
         return SiteFacts {
             anchor: Some(&o.source_anchor),
             op_name: Some(o.op.clone()),
-            table: table_of(o.table_id.as_ref()),
+            table,
+            table_id,
         };
     }
     if let Some(o) = r.operation_sites.iter().find(|o| o.id == id) {
@@ -727,6 +733,7 @@ pub(crate) fn site_facts<'m>(
             anchor: Some(&o.source_anchor),
             op_name: name,
             table: None,
+            table_id: None,
         };
     }
     if let Some(c) = r.call_sites.iter().find(|c| c.id == id) {
@@ -736,24 +743,24 @@ pub(crate) fn site_facts<'m>(
             _ => (None, None),
         };
         // A `Rec.FieldError(...)`: the record variable's table.
-        let table = receiver.and_then(|rv| {
+        let (table_id, table) = table_of(receiver.and_then(|rv| {
             r.record_variables
                 .iter()
                 .find(|v| v.name.eq_fold_identifier(rv))
-                .and_then(|v| v.table_id.as_ref())
-                .and_then(|t| table_names.get(t.as_str()))
-                .map(|n| (*n).to_string())
-        });
+                .and_then(|v| v.table_id.as_deref())
+        }));
         return SiteFacts {
             anchor: Some(&c.source_anchor),
             op_name: name,
             table,
+            table_id,
         };
     }
     SiteFacts {
         anchor: None,
         op_name: None,
         table: None,
+        table_id: None,
     }
 }
 
@@ -895,9 +902,11 @@ fn outcome(req: &SliceRequest, site: &SliceSite, record: TerminalTemp) -> Outcom
             .as_deref()
             .is_some_and(|n| !n.eq_fold_identifier("Error"));
         verdicts.push(match (&site.table, record_op) {
-            (Some(name), _) if name_or_id_matches(Some(name), None, t) => One::Yes {
-                by_kind_word: false,
-            },
+            (Some(name), _) if name_or_id_matches(Some(name), site.table_id.as_deref(), t) => {
+                One::Yes {
+                    by_kind_word: false,
+                }
+            }
             (Some(_), _) => One::No,
             // An `Error(...)` is raised by no record operation.
             (None, false) if site.op_name.is_some() => One::No,
@@ -1426,6 +1435,7 @@ fn slice_over<'a>(
                 column: None,
                 op_name: r.map(|r| r.name.clone()),
                 table: None,
+                table_id: None,
                 message: errors.then_some(MessageText::Unknown { reason: "platform" }),
                 outcome: Outcome::Undecided("no-site"),
                 route: None,
@@ -1574,6 +1584,7 @@ fn slice_over<'a>(
             column: anchor.map(|a| a.start_column),
             op_name,
             table,
+            table_id: (facts.as_ref()).and_then(|f| f.table_id.map(str::to_string)),
             message,
             outcome: Outcome::NoMatch,
             route: None,
@@ -1625,6 +1636,7 @@ fn slice_over<'a>(
                 column: anchor.map(|a| a.start_column),
                 op_name: facts.as_ref().and_then(|f| f.op_name.clone()),
                 table: facts.as_ref().and_then(|f| f.table.clone()),
+                table_id: (facts.as_ref()).and_then(|f| f.table_id.map(str::to_string)),
                 message: Some(MessageText::Unknown { reason: "platform" }),
                 outcome: Outcome::NoMatch,
                 route: None,

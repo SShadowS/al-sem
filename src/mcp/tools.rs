@@ -368,7 +368,7 @@ pub fn tool_list() -> Vec<Value> {
                     ),
                     (
                         "table",
-                        json!({"type": "string", "description": "throws-error only: keep only the errors a record operation on this table raises."}),
+                        json!({"type": "string", "description": "throws-error only: keep only the errors a record operation on this table raises. Its name or its number; a table that no loaded app has is an error."}),
                     ),
                     (
                         "after",
