@@ -40,7 +40,8 @@ pub struct Inputs<'a> {
     /// `"<app name>::<virtual path>"` of every recovered file.
     pub recovered_files: &'a HashSet<String>,
     /// ENG-593: a file lost code. A lost caller has no node to carry its open edge,
-    /// so every routine gets one, whatever the file holds.
+    /// so every routine gets one, whatever the file holds. And the lost code may make any page
+    /// editable ([`crate::program::page_ui::page_ui_blocks`]).
     pub code_lost: bool,
 }
 
@@ -309,7 +310,7 @@ impl<'a> Builder<'a> {
             site_over_approx: false,
             site_either_base: false,
             site_own: false,
-            page_ui: crate::program::page_ui::page_ui_blocks(g),
+            page_ui: crate::program::page_ui::page_ui_blocks(g, inp.code_lost),
         }
     }
 
