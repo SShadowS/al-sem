@@ -153,6 +153,18 @@ pub struct RuleRunSummary {
     pub errors: Option<Vec<String>>,
     /// What the rule could say neither yes nor no to, and no finding tells of.
     pub not_judged: Vec<NotJudged>,
+    /// The tables and fields it names and alsem doesn't find; the caller that holds the model fills it in.
+    pub unknown: crate::engine::gate::policy::unknown_names::UnknownNames,
+}
+
+impl RuleRunSummary {
+    /// ENG-1368: a name that isn't found left nothing to check. Not where the rule found or left open
+    /// something all the same, as with a record of a table that isn't loaded: each routine that didn't pass
+    /// has a finding or an entry in `not_judged`.
+    #[must_use]
+    pub fn not_checked(&self) -> bool {
+        self.unknown.nothing_left && self.findings_emitted == 0 && self.not_judged.is_empty()
+    }
 }
 
 /// What a rule could not judge: neither kept nor broken.

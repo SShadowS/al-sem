@@ -22,6 +22,7 @@ use crate::engine::gate::policy::predicate_evaluator::{
 use crate::engine::gate::policy::predicate_fields::{
     FieldEvalContext, FieldIndexes, RuleFact, WriteFact,
 };
+use crate::engine::gate::policy::unknown_names::UnknownNames;
 use crate::engine::l4::capability_cone::{
     CapabilityExtra, CapabilityFact, capability_via_for_edge_kind, configured_fact_test,
     direct_coverage_gap, extra_is_possible,
@@ -669,6 +670,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             findings_emitted: 0,
             errors: None,
             not_judged: Vec::new(),
+            unknown: UnknownNames::default(),
         };
         let coverage_gate = pick_coverage(rule, policy);
         let unknown_policy = pick_unknown(rule, policy);
