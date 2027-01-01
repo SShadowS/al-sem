@@ -221,6 +221,9 @@ pub struct WitnessRequest {
     /// ENG-762: also the facts only a configured dispatch reaches, apart and marked
     /// (`InheritedFacts::code_and_arms`). Not in [`Self::is_empty`]: it adds no subject.
     arms: bool,
+    /// ENG-1370: also each fact's other first steps (`InheritedFacts::other_ways`), apart: who doesn't ask
+    /// for them reads what it read before.
+    ways: bool,
     /// The only primary routines (internal ids) `primary` stands for; `None`: every one.
     only: Option<BTreeSet<String>>,
 }
@@ -251,6 +254,13 @@ impl WitnessRequest {
         WitnessRequest { arms: true, ..self }
     }
 
+    /// The same subjects, with their facts' other first steps (ENG-1370). A declared need: it costs a row
+    /// for each, and in a circle of calls a walk per kind of step.
+    #[must_use]
+    pub fn with_ways(self) -> Self {
+        WitnessRequest { ways: true, ..self }
+    }
+
     pub fn empty() -> Self {
         WitnessRequest::default()
     }
@@ -260,6 +270,7 @@ impl WitnessRequest {
             ids: self.ids.union(&other.ids).cloned().collect(),
             primary: self.primary || other.primary,
             arms: self.arms || other.arms,
+            ways: self.ways || other.ways,
             only: match (self.primary, other.primary) {
                 (true, true) => self
                     .only
@@ -288,6 +299,7 @@ impl WitnessRequest {
         other.ids.is_subset(&self.ids)
             && (self.primary || !other.primary)
             && (self.arms || !other.arms)
+            && (self.ways || !other.ways)
             && (!other.primary
                 || match (&self.only, &other.only) {
                     (None, _) => true,
@@ -300,7 +312,12 @@ impl WitnessRequest {
     /// scoped-equals-unscoped tests (#160 step 9 T17) compose with the view's
     /// own mapping, not a copy of it.
     pub(crate) fn scope(&self, model: &Model) -> WitnessScope {
-        WitnessScope::Subjects(self.subjects(model))
+        let subjects = self.subjects(model);
+        if self.ways {
+            WitnessScope::SubjectsByWay(subjects)
+        } else {
+            WitnessScope::Subjects(subjects)
+        }
     }
 
     /// The internal ids of every row this request names in `model`.
@@ -679,6 +696,14 @@ pub fn policy_plan(detectors: Vec<Detector>, rules: bool, pins: bool) -> Plan {
 pub(crate) fn raw_only_for(mut plan: Plan, ids: BTreeSet<String>, also: BTreeSet<String>) -> Plan {
     plan.witness.only = Some(ids);
     plan.witness.ids.extend(also);
+    plan
+}
+
+/// `plan` with every first step to a fact beside the one row ([`WitnessRequest::with_ways`]): policy
+/// check, when a rule names `capability.via`.
+#[must_use]
+pub(crate) fn with_ways(mut plan: Plan) -> Plan {
+    plan.witness = plan.witness.with_ways();
     plan
 }
 
@@ -1593,6 +1618,7 @@ impl View {
                     .collect(),
                 primary: plan.witness.primary,
                 arms: plan.witness.arms,
+                ways: plan.witness.ways,
                 only: plan.witness.only.clone(),
             };
             let rest_scope = rest.subjects(model);

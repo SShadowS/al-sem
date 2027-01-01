@@ -2286,7 +2286,11 @@ pub(crate) fn compose_arm_facts(
             routines,
             ConeScope {
                 derived: false,
-                raw: WitnessScope::Subjects(subjects.clone()),
+                raw: if code.has_ways() {
+                    WitnessScope::SubjectsByWay(subjects.clone())
+                } else {
+                    WitnessScope::Subjects(subjects.clone())
+                },
             },
             PdRetain::No,
             1,
@@ -2751,6 +2755,9 @@ type CovMap = HashMap<usize, Arc<CoverageCone>>;
 /// #160 step 7b: `best` is built only for the raw Vec. Under a derived-only
 /// [`MemberMode`] there is no scan: the derived row comes from
 /// `memo` rows, the open entries and the own entries.
+///
+/// ENG-1370: with `own_ways` (the own entries per first step, `pd_solve::entries_by_way`) the best row
+/// of every other kind of first step goes to `out` too (`InheritedFacts::other_ways`).
 #[allow(clippy::too_many_arguments)]
 fn inherited_facts_for_singleton<'g>(
     subject: &str,
@@ -2761,6 +2768,7 @@ fn inherited_facts_for_singleton<'g>(
     caller_frame: Option<&super::param_guard::FrameGuards>,
     routines_by_id: &HashMap<&str, &ModelRoutine>,
     own: &'g [super::pd_solve::ResolvedEntry<'g>],
+    own_ways: Option<&'g [super::pd_solve::ResolvedEntry<'g>]>,
     mode: MemberMode,
     derived: &mut impl DerivedFold,
     memo: &mut impl MemoRows,
@@ -2898,8 +2906,45 @@ fn inherited_facts_for_singleton<'g>(
     // 136,952 out-edges — i.e. the walk is cone-ENTRY-bound, and every one of
     // those insertions was allocating a fresh `String` copy of a key that
     // already lives in `cones` for the whole walk.
+    // ENG-1370: `own_ways` has each row of `own` too, so it stands in for it.
+    let own = own_ways.unwrap_or(own);
     let own_keys: Vec<String> = own.iter().map(|e| inherited_fact_key(&e.rep)).collect();
     let mut best: BTreeMap<&str, Best<'_>> = BTreeMap::new();
+    type ByWay<'a> = BTreeMap<(&'a str, &'static str), Best<'a>>;
+    fn offer_way<'a>(by_way: &mut ByWay<'a>, key: &'a str, cand: Best<'a>) {
+        let key = (key, capability_via_for_edge_kind(&cand.edge.kind));
+        let cur = by_way.get(&key).map(|c| (&**c.rep, c.dist, c.edge));
+        if candidate_wins(cand.rep, cand.dist, cand.edge, cur) {
+            by_way.insert(key, cand);
+        }
+    }
+    /// Whether `cand` is `key`'s best now. Of it and the best so far, the one that loses goes to `by_way`
+    /// when its first step is of another kind. So the best row of each kind is in `best` or in `by_way`.
+    fn offer<'a>(
+        best: &mut BTreeMap<&'a str, Best<'a>>,
+        by_way: &mut Option<ByWay<'a>>,
+        key: &'a str,
+        cand: Best<'a>,
+    ) -> bool {
+        let cur = best.get(key).map(|c| (&**c.rep, c.dist, c.edge));
+        let wins = candidate_wins(cand.rep, cand.dist, cand.edge, cur);
+        let other_way = by_way.is_some()
+            && cur.is_some_and(|(_, _, e)| {
+                let (a, b) = (&e.kind, &cand.edge.kind);
+                a != b && capability_via_for_edge_kind(a) != capability_via_for_edge_kind(b)
+            });
+        let loser = if wins {
+            best.insert(key, cand)
+        } else {
+            Some(cand)
+        };
+        if other_way && let (Some(by_way), Some(loser)) = (by_way, loser) {
+            offer_way(by_way, key, loser);
+        }
+        wins
+    }
+    // ENG-1370: what `best` leaves out of the other first steps; `None` without `own_ways`.
+    let mut by_way: Option<ByWay<'_>> = own_ways.map(|_| BTreeMap::new());
     // Census populations: plain locals, folded into the atomics ONCE per call.
     let mut c_edges: u64 = 0;
     // Scanned cone entries (closed + open), the open ones among them, and own.
@@ -2936,24 +2981,12 @@ fn inherited_facts_for_singleton<'g>(
             // A guard does not matter at the subject: its own parameters are
             // unknown here, so a guarded fact is a possible one. One fact, one key.
             let key = base_key_of(key, entry);
-            let cand_dist = entry.dist + 1;
-            let wins = candidate_wins(
-                &entry.rep,
-                cand_dist,
+            let cand = Best {
+                rep: &entry.rep,
+                dist: entry.dist + 1,
                 edge,
-                best.get(&**key).map(|c| (&**c.rep, c.dist, c.edge)),
-            );
-            if wins {
-                c_wins += 1;
-                best.insert(
-                    &**key,
-                    Best {
-                        rep: &entry.rep,
-                        dist: cand_dist,
-                        edge,
-                    },
-                );
-            }
+            };
+            c_wins += u64::from(offer(&mut best, &mut by_way, key, cand));
         }
     }
     // #69 D1.3 use (a): the subject's own producer-solve entries compete under
@@ -2966,22 +2999,12 @@ fn inherited_facts_for_singleton<'g>(
     let _own_t = crate::engine::l5::detector_context::cones_census::start();
     for (e, key) in own.iter().zip(&own_keys) {
         c_own += 1;
-        if candidate_wins(
-            &e.rep,
-            e.dist,
-            e.first_hop,
-            best.get(key.as_str()).map(|c| (&**c.rep, c.dist, c.edge)),
-        ) {
-            c_wins += 1;
-            best.insert(
-                key,
-                Best {
-                    rep: &e.rep,
-                    dist: e.dist,
-                    edge: e.first_hop,
-                },
-            );
-        }
+        let cand = Best {
+            rep: &e.rep,
+            dist: e.dist,
+            edge: e.first_hop,
+        };
+        c_wins += u64::from(offer(&mut best, &mut by_way, key, cand));
     }
     crate::engine::l5::detector_context::cones_census::add_since(
         &crate::engine::l5::detector_context::cones_census::SGL_SCAN_OWN_NANOS,
@@ -3042,6 +3065,11 @@ fn inherited_facts_for_singleton<'g>(
         .map(|b| out.fact(subject_ix, b.rep, b.edge))
         .collect();
     out.sort(&mut refs);
+    if let Some(mut by_way) = by_way {
+        let shown = |key: &str| capability_via_for_edge_kind(&best[key].edge.kind);
+        by_way.retain(|&(key, way), _| shown(key) != way);
+        out.insert_ways(subject, by_way.values().map(|b| (b.rep, b.edge)));
+    }
     crate::engine::l5::detector_context::cones_census::add_since(
         &crate::engine::l5::detector_context::cones_census::SGL_RAW_NANOS,
         _t,
@@ -3108,13 +3136,70 @@ fn inherited_facts_by_bfs<'g>(
     cones: &'g ConeMap,
     own: &'g [super::pd_solve::ResolvedEntry<'g>],
 ) -> Vec<(&'g Arc<CapabilityFact>, &'g TypedOutEdge)> {
+    inherited_facts_by_bfs_over(subject, g, direct, scc_id_by_routine, cones, own, None)
+}
+
+/// ENG-1370: what `picks` (the one row per fact) of a recursive subject leaves out: each fact's best row
+/// for every other kind of first step, one walk per kind. `own_ways`: `pd_solve::entries_by_way`'s.
+fn ways_by_bfs<'g>(
+    subject: &str,
+    g: &'g TypedEdgeGraph,
+    direct: &'g RoutineDirectFacts,
+    scc_id_by_routine: &HashMap<String, usize>,
+    cones: &'g ConeMap,
+    own_ways: &'g [super::pd_solve::ResolvedEntry<'g>],
+    picks: &[(&Arc<CapabilityFact>, &TypedOutEdge)],
+) -> Vec<(&'g Arc<CapabilityFact>, &'g TypedOutEdge)> {
+    let way_of = |e: &TypedOutEdge| capability_via_for_edge_kind(&e.kind);
+    let shown: HashSet<(String, &str)> = (picks.iter())
+        .map(|(rep, hop)| (inherited_fact_key(rep), way_of(hop)))
+        .collect();
+    let ways: BTreeSet<&'static str> = (g.outgoing.get(subject).into_iter().flatten())
+        .map(way_of)
+        .collect();
+    if ways.len() < 2 {
+        return Vec::new();
+    }
+    let walk = |way| {
+        inherited_facts_by_bfs_over(
+            subject,
+            g,
+            direct,
+            scc_id_by_routine,
+            cones,
+            own_ways,
+            Some(way),
+        )
+    };
+    ways.into_iter()
+        .flat_map(walk)
+        .filter(|(rep, hop)| !shown.contains(&(inherited_fact_key(rep), way_of(hop))))
+        .collect()
+}
+
+/// [`inherited_facts_by_bfs`]; with `way`, only what `subject` reaches when its first step is of that kind
+/// (`capability.via`). Such a walk goes on through `subject` too: from a circle back to it, its other
+/// steps are reached by the circle's first step. What it does itself is still not inherited.
+fn inherited_facts_by_bfs_over<'g>(
+    subject: &str,
+    g: &'g TypedEdgeGraph,
+    direct: &'g RoutineDirectFacts,
+    scc_id_by_routine: &HashMap<String, usize>,
+    cones: &'g ConeMap,
+    own: &'g [super::pd_solve::ResolvedEntry<'g>],
+    way: Option<&'static str>,
+) -> Vec<(&'g Arc<CapabilityFact>, &'g TypedOutEdge)> {
+    let in_way =
+        |e: &TypedOutEdge| way.is_none_or(|way| capability_via_for_edge_kind(&e.kind) == way);
     let my_scc = scc_id_by_routine.get(subject).copied();
     // key -> index into `picked`; `picked` keeps emission order. A pick holds
     // its rep's owning `Arc` (cone-memory step 1), so the interner can keep it.
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut picked: Vec<(&'g Arc<CapabilityFact>, usize, &'g TypedOutEdge)> = Vec::new();
     let mut visited: BTreeSet<String> = BTreeSet::new();
-    visited.insert(subject.to_string());
+    if way.is_none() {
+        visited.insert(subject.to_string());
+    }
 
     struct QI<'g> {
         id: String,
@@ -3125,7 +3210,7 @@ fn inherited_facts_by_bfs<'g>(
     let out_edges = |id: &str| -> &'g [TypedOutEdge] {
         g.outgoing.get(id).map(|v| v.as_slice()).unwrap_or(&[])
     };
-    for edge in out_edges(subject) {
+    for edge in out_edges(subject).iter().filter(|e| in_way(e)) {
         if !visited.contains(&edge.to) {
             visited.insert(edge.to.clone());
             queue.push_back(QI {
@@ -3140,7 +3225,7 @@ fn inherited_facts_by_bfs<'g>(
         let first_hop = item.first_hop;
         if scc_id_by_routine.get(&id).copied() == my_scc {
             // sibling member: emit its own direct facts (attributed to firstHop).
-            if let Some(byk) = direct.get(&id) {
+            if let Some(byk) = direct.get(&id).filter(|_| id != subject) {
                 for (key, rep) in byk {
                     pick_nearest(&mut seen, &mut picked, key, rep, item.hops, first_hop);
                 }
@@ -3195,7 +3280,7 @@ fn inherited_facts_by_bfs<'g>(
             }
         }
     }
-    for e in own {
+    for e in own.iter().filter(|e| in_way(e.first_hop)) {
         let key = inherited_fact_key(&e.rep);
         pick_nearest(&mut seen, &mut picked, &key, &e.rep, e.dist, e.first_hop);
     }
@@ -4424,6 +4509,7 @@ impl ConeStore {
                     src.frames.get(m),
                     &routines_by_id,
                     &own,
+                    None,
                     mode,
                     &mut derived,
                     &mut memo,
@@ -4712,7 +4798,7 @@ fn compose_inherited_cones(
     let mut coverage_out: HashMap<String, CoverageRecord> = HashMap::new();
     // Cone-memory step 1: the raw half is interned as 8-byte refs into shared
     // rep / hop / subject tables; no inherited `CapabilityFact` is built.
-    let mut raw_out = InheritedBuilder::default();
+    let mut raw_out = InheritedBuilder::new(scope.raw.by_way());
     // The previous fold, when this walk re-folds only what changed (§6.10).
     let seed: Option<&ConeSeed<'_>> = keep.as_ref().and_then(|k| k.seed.as_ref());
     let mut derived = match seed {
@@ -5148,6 +5234,8 @@ fn compose_inherited_cones(
                 );
             }
             let _t_walk = crate::engine::l5::detector_context::cones_census::start();
+            let own_ways = (mode.wants_raw() && scope.raw.by_way())
+                .then(|| super::pd_solve::entries_by_way(&arena, own_entries(m)));
             let inherited = if recursive {
                 stats.own_entries_recursive += own_entries(m).len() as u64;
                 stats.members_with_own_entry += u64::from(!own_entries(m).is_empty());
@@ -5193,7 +5281,14 @@ fn compose_inherited_cones(
                     stats.scc_set_entries_folded += set.len() as u64;
                 }
                 let out = match picks {
-                    Some(picks) => emit_picks(m, picks, mode, &mut raw_out),
+                    Some(picks) => {
+                        if let Some(own_ways) = &own_ways {
+                            let (ids, cones) = (&scc.scc_id_by_routine, &fact_cones);
+                            let ways = ways_by_bfs(m, g, direct, ids, cones, own_ways, &picks);
+                            raw_out.insert_ways(m, ways);
+                        }
+                        emit_picks(m, picks, mode, &mut raw_out)
+                    }
                     None => Vec::new(),
                 };
                 crate::engine::l5::detector_context::cones_census::add_since(
@@ -5211,6 +5306,7 @@ fn compose_inherited_cones(
                     frames.get(m),
                     routines_by_id,
                     own_entries(m),
+                    own_ways.as_deref(),
                     mode,
                     &mut derived,
                     &mut memo,
@@ -7881,6 +7977,7 @@ mod pd_uses_tests {
             None,
             &HashMap::new(),
             &own,
+            None,
             mode,
             derived,
             &mut HashMap::new(),
