@@ -1477,7 +1477,8 @@ struct ProveCli {
     op: Option<String>,
 
     /// throws-error only: keep only the errors a record operation on this
-    /// table raises (TestField, FieldError, an unguarded Get, …).
+    /// table raises (TestField, FieldError, an unguarded Get, …). A name or
+    /// a number, as for writes-table; a table no loaded app has is an error.
     #[arg(long, value_name = "TABLE")]
     table: Option<String>,
 

@@ -392,8 +392,17 @@ line says so where it was not asked, or where it answered right.
 - An extension stood for a table that isn't loaded when it had that table's name, such as its base's. With a table of
   the extension's number in the same app, a record of the missing table then counted as that other table: a wrong `no`,
   or a wrong `yes` for a question about the other table. The missing table now counts as not loaded, whatever the
-  extension's name. Where no table has the extension's number, `throws-error --table <missing table>` can now say
-  `unknown` where it said `yes`.
+  extension's name.
+
+### Changed (ENG-1366: `prove ... throws-error --table` with an unknown table, or with a number)
+
+- **A table that no loaded app has is now an error** (exit code 1), as it already was for `writes-table:<table>`. Before,
+  the answer was often `no`, also for a mistyped name. Both questions now say that no table of the loaded apps has that
+  name or number, since an app that isn't loaded can be the cause as well as a typing mistake.
+- `--table` now takes a table's number too, as `writes-table` does. Before, a number matched no error, which gave a wrong
+  `no`. 3.1.0 has the same fault.
+- A space before or after the table's name or number no longer gives a wrong `no` for `writes-table`. 3.1.0 has the same
+  fault.
 
 ### Fixed (ENG-1344, ENG-1044: the editor kept an old call after an edit in another file)
 

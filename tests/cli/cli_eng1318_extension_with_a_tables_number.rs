@@ -250,9 +250,11 @@ const NOT_LOADED: &[Row] = &[
     (
         "Asker::Raises",
         &["throws-error", "--table", "Customer"],
-        "unknown",
+        REFUSED,
     ),
 ];
+/// ENG-1366: a question about a table that isn't loaded is an error, whatever extension has its name.
+const REFUSED: &str = "refused";
 /// Right would be `no`; al-sem says `unknown` for any table that isn't loaded.
 const NOT_LOADED_BESIDE: &[Row] = &[
     ("Asker::Writes", &["writes-table:Crate"], "unknown"),
@@ -292,6 +294,9 @@ fn answer(ws: &Path, routine: &str, question: &[&str]) -> String {
         .args(["--format", "json"])
         .output()
         .expect("spawn alsem");
+    if String::from_utf8_lossy(&out.stderr).contains("prove: unknown table '") {
+        return REFUSED.to_string();
+    }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
     v["payload"]["result"]["answer"]
