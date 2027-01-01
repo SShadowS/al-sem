@@ -336,6 +336,9 @@ line says so where it was not asked, or where it answered right.
 - With `--single-app`, `policy check` passes a procedure that calls code of another app, also where alsem can't decide
   which of several procedures there runs and one of them breaks the rule (ENG-704). Without the option it says that the
   procedure could not be judged.
+- A table or field with a double quote in its name: a rule finds it only when it writes the name as the AL source does,
+  with the quote doubled (`Lid ""A""`), or with a single one (`Lid "A"`) when the table comes from a package without
+  source. With the other spelling alsem warns that it doesn't find the name (ENG-1350).
 
 **`policy check` can report what the code never does:**
 
@@ -448,6 +451,52 @@ line says so where it was not asked, or where it answered right.
   `no`. 3.1.0 has the same fault.
 - A space before or after the table's name or number no longer gives a wrong `no` for `writes-table`. 3.1.0 has the same
   fault.
+
+### Changed (ENG-1384: `policy check` says when an error only may happen)
+
+- A policy rule that doesn't ask for a `capability.op` or `capability.resourceKind` (for example only
+  `capability.via: self`, or one that only excludes some kinds) also finds calls that raise an error only for some values, such as
+  `Token.AsObject()` or a division. alsem 3.1.0 didn't know these errors, so such reports are new since then. They read
+  like certain ones, also where the code checks the value first
+  (`if not Token.IsObject() then exit; Object := Token.AsObject();`).
+- Now they are marked as possible, as a possible HTTP method is:
+  - The report's text says `may raise an error: that depends on a value or a record that alsem doesn't know`. So does a
+    `Truncate` of a record that may be temporary.
+  - When nothing certain matches beside it, the report's confidence is `possible`, and the rule's
+    `routinesMatchedPossible` counts the procedure. Otherwise the report stays as sure as it was, and only the error's own
+    line in `evidencePath` has the words.
+- Such a report still counts as a match and is still shown. The checks themselves aren't read yet.
+- "May raise" also stands for a call that always fails because of a mistake in the code, such as
+  `XmlElement.Create('a b')`, and where only the caller makes it certain: a procedure that truncates its `var` record may
+  raise, also for a caller that always passes a temporary one.
+
+### Changed (ENG-1368: `policy check` says when a rule names a table or a field that it doesn't find)
+
+- A rule that names such a table (`write.table`, `capability.resource.table.name`) or field (`write.field`) matched
+  nothing there and looked like a rule that was checked and kept. Now a line under the rule says for each such name where it
+  stands (`when` or `except`, and whether under a `not`) and why it isn't found, for example
+  `except: no loaded app has the table "Kilm".`
+  - Where alsem can tell that the rule then matches nothing on any table it knows, and the rule reported nothing, its own
+    line says `not checked` instead of its counts, and the report no longer ends with a plain "No policy findings." That
+    also happens through an exception: `except: { not: { write.field: Heet } }` leaves nothing to check.
+  - Otherwise the rest of the rule is checked as before.
+- "Does not have the field" is said only when every app is loaded and alsem has read everything that could add the field.
+  Otherwise the line says that alsem could not check it, and why: an app isn't loaded or only in an older version than asked
+  for, some code can't be read, or alsem can't connect the fields of an extension with their table. For a table the line
+  speaks of the loaded apps only, and says that alsem could not check it if some of their code can't be read.
+- A rule can't name a table by its number. The warning in the text and in the SARIF output says so.
+- In the JSON, a rule's entry in `ruleSummaries` has three new fields, each only when there is something to say:
+  `unknownTables`, `unknownFields` (the names that weren't found where the rule looks for them) and `notChecked`. The counts
+  of a rule with `notChecked` say nothing. The SARIF output has the warnings as notifications. The exit code doesn't
+  change, and patterns such as `* Setup` get no warning.
+- **You can see new findings:** a table or field name in AL's quotes, such as `write.field: '"Heat Now"'`, now also means
+  the name inside the quotes. The same goes for a pattern (`'"* Now"'`). Before, it was found only when the quotes were
+  part of the name itself. So a rule on a field with quotes in its name, written as in the source (`'"Lid ""A"""'`), can
+  now report a violation where it passed before.
+- **A finding can go:** the same holds in `except`, and under a `not` in `when`. An exception such as
+  `except: { write.field: '"Heat Now"' }` did nothing before; now it takes the writes to `Heat Now` out. And
+  `not: { capability.resource.table.name: '"Kiln"' }` now leaves the table `Kiln` out. Under a `not` in `except` it is the
+  other way round: a finding can come.
 
 ### Fixed (ENG-1344, ENG-1044: the editor kept an old call after an edit in another file)
 
@@ -1112,8 +1161,8 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
   `Periods[ColumnNo]."Starts On"`.
 - `explain` and `digest` count such a division among the errors "for some values". The two texts that spoke of a platform
   call only now say "a platform call or division" and "whether that happens here is not known".
-- **`alsem policy check`:** a rule of your own on `capability.resourceKind: error` now also fires for such a division,
-  though it fails only for some values.
+- **`alsem policy check`:** a rule of your own that doesn't ask for a `capability.op` or `capability.resourceKind` now also
+  fires for such a division, though it fails only for some values (ENG-1384 marks it).
 
 ### Fixed (ENG-809: a policy on one HTTP method missed it behind a nearer call with another)
 
@@ -1717,9 +1766,13 @@ All of these are in 3.1.0 too.
   stored record before it writes, so it writes temporary records only, but
   `prove ... writes-table:<its table>` said `yes`, or `unknown` as for `Bank Pmt. Appl. Rule::LoadRules` in
   the Base Application. It says `no` now, unless the method also writes another record of that table, and
-  `d1` and `d33` no longer report the loops and bulk writes behind such a guard. The bare name doesn't count
+  `d1` and `d33` no longer report the loops and bulk writes behind such a guard, nor `d39` a record that is
+  changed there and handed on without being saved. The bare name doesn't count
   where a parameter, variable or return value is named `IsTemporary` or `Rec`. In a table extension, page or
   codeunit the answer stays as it was.
+- `alsem fingerprint` shows what such a method does to its own record as temporary, and no longer asks for a
+  table permission that only this needed. Compared with an older stored output, those permissions are gone,
+  though the AL code is the same.
 - **A wrong `no`, also in 3.1.0:** what the guard's own `Error` does to the record, as in
   `if not Rec.IsTemporary() then Error('%1', Rec.Delete())`, runs for a stored record. It counted as done to a
   temporary one; now it counts as it would without the guard, also for the checks `explain` lists as coming
@@ -2699,8 +2752,9 @@ ends, and shows what both clients printed.
   - in `prove … commit-between`: the label `for-some-values`, in `labels` and `conditional`;
   - an effect only a configured workflow runs: `resourceId` `call-may-raise`, and
     `errorsForSomeValues` among the `kinds`.
-- **`alsem policy check`:** a rule of your own on `capability.resourceKind: error` now also fires for
-  errors that depend on a value, and cannot tell them apart. No bundled rule looks at errors.
+- **`alsem policy check`:** a rule of your own that doesn't ask for a `capability.op` or
+  `capability.resourceKind` now also fires for errors that depend on a value. ENG-1384 marks them. No rule can
+  ask for these errors, and no bundled rule looks at them.
 - **`alsem diff`:** give the older file as the old side. A snapshot an older alsem wrote does not hold
   these errors, so as the new side it reports them as lost.
 - `prove`'s document version is 2.20.0, and 2.21.0 for a filtered document (the new reason and

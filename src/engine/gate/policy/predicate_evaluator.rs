@@ -60,7 +60,13 @@ pub enum EvalMode {
 }
 
 /// Match an operator against the actual field value. al-sem `matchOperator`.
-fn match_operator(op: PredicateOperator, actual: &FieldValue, expected: &PredicateValue) -> bool {
+/// `globs` compares one pattern with one value.
+fn match_operator(
+    op: PredicateOperator,
+    actual: &FieldValue,
+    expected: &PredicateValue,
+    globs: fn(&str, &str) -> bool,
+) -> bool {
     match op {
         PredicateOperator::Eq => match (actual, expected) {
             // strict eq: actual === expected. actual is a single string here.
@@ -82,19 +88,17 @@ fn match_operator(op: PredicateOperator, actual: &FieldValue, expected: &Predica
             let PredicateValue::Str(pat) = expected else {
                 return false;
             };
-            glob_match(pat, &actual_to_string(actual))
+            globs(pat, &actual_to_string(actual))
         }
         PredicateOperator::GlobIn => {
             let PredicateValue::List(pats) = expected else {
                 return false;
             };
             match actual {
-                FieldValue::KnownList(arr) => {
-                    pats.iter().any(|g| arr.iter().any(|a| glob_match(g, a)))
-                }
+                FieldValue::KnownList(arr) => pats.iter().any(|g| arr.iter().any(|a| globs(g, a))),
                 _ => {
                     let s = actual_to_string(actual);
-                    pats.iter().any(|g| glob_match(g, &s))
+                    pats.iter().any(|g| globs(g, &s))
                 }
             }
         }
@@ -109,7 +113,7 @@ pub fn match_operator_for_test(
     actual: &FieldValue,
     expected: &PredicateValue,
 ) -> bool {
-    match_operator(op, actual, expected)
+    match_operator(op, actual, expected, glob_match)
 }
 
 /// al-sem `actualToString`: strings pass through, arrays join with `,`.
@@ -164,6 +168,18 @@ pub fn glob_match(pattern: &str, value: &str) -> bool {
         cache.insert(pattern.to_string(), re);
         m
     })
+}
+
+/// [`glob_match`] for the name of a table or a field: as the policy writes it, or what stands inside AL's
+/// quotes (ENG-1368). As written counts too, for a name that itself begins and ends with a quote.
+pub(crate) fn name_match(pattern: &str, name: &str) -> bool {
+    glob_match(pattern, name) || without_al_quotes(pattern).is_some_and(|p| glob_match(p, name))
+}
+
+/// What stands inside AL's quotes, as written, since the model keeps a workspace's names so (`Lid ""A""`).
+/// A quote at one end only is part of the name.
+pub(crate) fn without_al_quotes(name: &str) -> Option<&str> {
+    (name.strip_prefix('"')?.strip_suffix('"')).filter(|inner| !inner.is_empty())
 }
 
 thread_local! {
@@ -226,11 +242,15 @@ fn field_tristate(
     {
         return Tristate::Unknown;
     }
+    let globs = match field {
+        "write.table" | "write.field" | "capability.resource.table.name" => name_match,
+        _ => glob_match,
+    };
     let fv = evaluate_field(def, ctx);
     match fv {
         FieldValue::Unknown(_) => Tristate::Unknown,
         known => {
-            if match_operator(operator, &known, value) {
+            if match_operator(operator, &known, value, globs) {
                 Tristate::True
             } else {
                 Tristate::False

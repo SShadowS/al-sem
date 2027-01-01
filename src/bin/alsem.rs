@@ -931,7 +931,10 @@ enum PolicyCommands {
     /// is sure if the workflow surely sends one of them. When other code may send one of the rule's
     /// methods, but surely sends none, the finding is "possible", and also names a workflow that surely
     /// sends one. For `Client.Send` the method is `Send`: alsem doesn't read the method set in the
-    /// request.
+    /// request. A finding is "possible" too when all that matches is an error that a call raises only
+    /// for some values (`Token.AsObject()`, `List.Get(N)`, a division). Code that checks the value
+    /// first isn't read. No rule can ask for these errors: only one that can match without a
+    /// `capability.op` or `capability.resourceKind` finds them.
     /// A rule on `capability.via` asks for the first step that the procedure itself takes towards an
     /// effect: `self` when it does it itself, `call`, `object-run`, `event-dispatch` or
     /// `implicit-trigger`. A call into another app is `call` too, and so is raising an event: the call

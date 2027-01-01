@@ -14,6 +14,7 @@
 //! writer of a table field must apply, checked over d65's writer index.
 //!   - [`predicate_evaluator`] — 4 operators + Kleene tristate (full / applicability).
 //!   - [`policy_engine`]    — per rule×routine eval, coverage gate, 3 finding variants.
+//!   - [`unknown_names`]    — the tables and fields a rule names and alsem doesn't find.
 //!   - [`format_policy`]    — `policy.check` envelope + human/json/sarif.
 //!   - [`pipeline`]         — `run_policy_check` / `run_policy_explain` CLI drivers.
 
@@ -25,3 +26,4 @@ pub mod policy_types;
 pub mod predicate_compiler;
 pub mod predicate_evaluator;
 pub mod predicate_fields;
+pub mod unknown_names;

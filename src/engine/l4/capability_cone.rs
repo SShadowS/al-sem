@@ -270,6 +270,69 @@ pub(crate) const TRUNCATE_MAY_BE_TEMPORARY: &str = "truncate-may-be-temporary";
 /// throws-error` never answers `yes` by it alone.
 pub(crate) const CALL_MAY_RAISE: &str = "call-may-raise";
 
+/// ENG-1384: the marker an `error-implicit` fact has as its resource, one variant per text. Such a
+/// fact gets its marker only from here ([`Self::resource`]), so that a new one must be classed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ErrorMarker {
+    /// [`RUN_COMMIT`]
+    CheckedRun,
+    /// [`WRITE_IN_TRY`]
+    WriteInTry,
+    /// [`TRUNCATE_TEMPORARY`]
+    TruncateTemporary,
+    /// [`TRUNCATE_SUBSCRIBED`]
+    TruncateSubscribed,
+    /// [`TRUNCATE_MAY_BE_TEMPORARY`]
+    TruncateMayBeTemporary,
+    /// [`CALL_MAY_RAISE`]
+    CallMayRaise,
+}
+
+impl ErrorMarker {
+    const ALL: [Self; 6] = [
+        Self::CheckedRun,
+        Self::WriteInTry,
+        Self::TruncateTemporary,
+        Self::TruncateSubscribed,
+        Self::TruncateMayBeTemporary,
+        Self::CallMayRaise,
+    ];
+
+    const fn text(self) -> &'static str {
+        match self {
+            Self::CheckedRun => RUN_COMMIT,
+            Self::WriteInTry => WRITE_IN_TRY,
+            Self::TruncateTemporary => TRUNCATE_TEMPORARY,
+            Self::TruncateSubscribed => TRUNCATE_SUBSCRIBED,
+            Self::TruncateMayBeTemporary => TRUNCATE_MAY_BE_TEMPORARY,
+            Self::CallMayRaise => CALL_MAY_RAISE,
+        }
+    }
+
+    /// The marker with the text `rid`; `None` for any other resource.
+    pub(crate) fn of(rid: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.text() == rid)
+    }
+
+    /// Whether the call raises the error only for some values or records, and which one it meets is
+    /// not known.
+    pub(crate) fn only_may_raise(self) -> bool {
+        match self {
+            Self::TruncateMayBeTemporary | Self::CallMayRaise => true,
+            // No value decides these two, but a write that is pending, or the server's setting. Policy
+            // reports have always called them certain (3.1.0 too).
+            Self::CheckedRun | Self::WriteInTry => false,
+            Self::TruncateTemporary | Self::TruncateSubscribed => false,
+        }
+    }
+
+    /// The resource of a fact with this marker.
+    fn resource(self) -> Option<String> {
+        debug_assert_eq!(Self::of(self.text()), Some(self), "add it to `ALL`");
+        Some(self.text().to_string())
+    }
+}
+
 /// ENG-482, ENG-345: whether `rid` is a `Truncate` error marker or [`CALL_MAY_RAISE`] (a marker,
 /// no resource the fact touches: digest groups and impact keys keep it apart).
 pub(crate) fn is_error_marker(rid: &str) -> bool {
@@ -287,7 +350,7 @@ pub(crate) fn is_error_marker(rid: &str) -> bool {
 pub(crate) fn truncate_error(
     op: &crate::program::model::workspace::ModelRecordOperation,
     routine: &ModelRoutine,
-) -> Option<&'static str> {
+) -> Option<ErrorMarker> {
     if op.op != "Truncate" {
         return None;
     }
@@ -306,13 +369,13 @@ pub(crate) fn truncate_error(
         .declared_temporary
         .filter(|&d| !d || !routine.names_opaque);
     if declared == Some(true) {
-        Some(TRUNCATE_TEMPORARY)
+        Some(ErrorMarker::TruncateTemporary)
     } else if op.delete_events_subscribed {
-        Some(TRUNCATE_SUBSCRIBED)
+        Some(ErrorMarker::TruncateSubscribed)
     } else if declared == Some(false) {
         None
     } else if temp != Some(false) {
-        Some(TRUNCATE_MAY_BE_TEMPORARY)
+        Some(ErrorMarker::TruncateMayBeTemporary)
     } else {
         None
     }
@@ -1427,7 +1490,7 @@ fn make_direct_facts(
             // table with a loaded delete-event subscriber (`truncate_error`).
             if let Some(why) = truncate_error(op, routine) {
                 facts.push(CapabilityFact {
-                    resource_id: Some(why.to_string()),
+                    resource_id: why.resource(),
                     ..implicit(Some(op.id.clone()), None)
                 });
             }
@@ -1443,7 +1506,7 @@ fn make_direct_facts(
                 )
             }) {
                 facts.push(CapabilityFact {
-                    resource_id: Some(CALL_MAY_RAISE.to_string()),
+                    resource_id: ErrorMarker::CallMayRaise.resource(),
                     ..implicit(None, Some(cs.id.clone()))
                 });
             }
@@ -1452,7 +1515,7 @@ fn make_direct_facts(
         for op in &operation_sites {
             if op.kind == crate::program::body::ir_walk::DIVISION {
                 facts.push(CapabilityFact {
-                    resource_id: Some(CALL_MAY_RAISE.to_string()),
+                    resource_id: ErrorMarker::CallMayRaise.resource(),
                     ..implicit(Some(op.id.clone()), None)
                 });
             }
@@ -1466,7 +1529,7 @@ fn make_direct_facts(
         for cs in &call_sites {
             if cs.checked_run {
                 facts.push(CapabilityFact {
-                    resource_id: Some(RUN_COMMIT.to_string()),
+                    resource_id: ErrorMarker::CheckedRun.resource(),
                     ..implicit(None, Some(cs.id.clone()))
                 });
             }
@@ -1479,7 +1542,7 @@ fn make_direct_facts(
         for cs in &call_sites {
             if cs.try_call {
                 facts.push(CapabilityFact {
-                    resource_id: Some(WRITE_IN_TRY.to_string()),
+                    resource_id: ErrorMarker::WriteInTry.resource(),
                     ..implicit(None, Some(cs.id.clone()))
                 });
             }

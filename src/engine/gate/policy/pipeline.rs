@@ -35,6 +35,7 @@ use crate::engine::gate::policy::policy_loader::{
     load_policy_from_string,
 };
 use crate::engine::gate::policy::policy_types::{NotJudged, PolicyDoc, Rule, predicate_to_json};
+use crate::engine::gate::policy::unknown_names::UnknownNames;
 use crate::engine::gate::run::{analyzer_diagnostics_of_view, diagnostic_lines};
 use crate::engine::l5::detectors::default_detectors;
 use crate::engine::session::{Cell, policy_plan, raw_only_for, with_ways};
@@ -482,6 +483,11 @@ impl PolicyJob<'_> {
                             reason: format!("object header cut by `#if` in {cut}, not read"),
                             also_violated: false,
                         });
+                    }
+                }
+                for s in &mut out.rule_summaries {
+                    if let Some(rule) = policy.rules.iter().find(|r| r.id == s.rule_id) {
+                        s.unknown = UnknownNames::of(rule, resolved);
                     }
                 }
                 // ENG-593: a routine the parser lost was never evaluated.
