@@ -222,10 +222,22 @@ fn a_rule_on_the_first_step_sees_every_kind_of_step_to_a_request() {
 }
 
 /// The rule reads the row of the step that it asks for: `NearThenSure` calls what only may send, and runs
-/// what surely does.
+/// what surely does. `MayRunSure` has two calls beside its run: the second surely sends, so its row counts for
+/// the calls, although the first is nearer.
 #[test]
 fn the_report_is_about_the_step_that_the_rule_asks_for() {
-    let (ws, _) = workspace(&[SENDS]);
+    const TWO_CALLS_AND_A_RUN: &str = r#"codeunit 50902 "Quill Shelf"
+{
+    procedure FarSure() var Loft: Codeunit "Quill Loft"; begin Loft.NearSure(); end;
+}
+codeunit 50903 "Quill Again"
+{
+    var Heavy: Boolean;
+    procedure MayRunSure() var Shelf: Codeunit "Quill Shelf"; begin May(); Codeunit.Run(Codeunit::"Quill Sure"); Shelf.FarSure(); end;
+    procedure May() var Client: HttpClient; Body: HttpContent; Answer: HttpResponseMessage; begin if Heavy then exit; Client.Put('https://example.com/may', Body, Answer); end;
+}
+"#;
+    let (ws, _) = workspace(&[SENDS, TWO_CALLS_AND_A_RUN]);
     let rule = |via: &str| {
         format!("when: {{ capability.resource.http.method: Put, capability.via: {via} }}")
     };
@@ -250,6 +262,8 @@ fn the_report_is_about_the_step_that_the_rule_asks_for() {
         levels("by-call"),
         want(&[
             ("BothSure", "likely"),
+            ("FarSure", "likely"),
+            ("MayRunSure", "likely"),
             ("NearAlone", "possible"),
             ("NearThenSure", "possible"),
             ("OnRun", "likely"),
@@ -259,6 +273,7 @@ fn the_report_is_about_the_step_that_the_rule_asks_for() {
         levels("by-run"),
         want(&[
             ("BothSure", "likely"),
+            ("MayRunSure", "likely"),
             ("NearThenSure", "likely"),
             ("SureAlone", "likely"),
         ])
@@ -355,6 +370,8 @@ codeunit 50943 "Quill Turns"
     procedure CallNear() begin Here1(); Codeunit.Run(Codeunit::"Quill Far"); end;
     procedure RunNear() begin Here3(); Codeunit.Run(Codeunit::"Quill Near"); end;
     procedure CallTwice() var Near: Codeunit "Quill Near"; begin Here3(); Codeunit.Run(Codeunit::"Quill Near"); Near.Put1(); end;
+    procedure Three() var B: Record "Quill Bell"; begin Here1(); Codeunit.Run(Codeunit::"Quill Near"); B.Insert(true); end;
+    procedure RoundThree(N: Integer) var B: Record "Quill Bell"; begin if N = 0 then exit; RoundThree(N - 1); Here1(); Codeunit.Run(Codeunit::"Quill Near"); B.Insert(true); end;
     procedure Here3() begin Here2(); end;
     procedure Here2() begin Here1(); end;
     procedure Here1() var S: Record "Quill Slip"; begin S.Insert(); end;
@@ -375,15 +392,26 @@ codeunit 50945 "Quill Lent2"
 {
     trigger OnRun() var S: Record "Quill Slip"; Turns: Codeunit "Quill Turns"; begin Turns.Lent2(S); end;
 }
+table 50946 "Quill Bell"
+{
+    fields { field(1; Number; Integer) { } }
+    trigger OnInsert() var S: Record "Quill Slip"; begin S.Insert(); end;
+}
 "#;
     let (ws, _) = workspace(&[TURNS]);
     let on = |via: &str| {
         format!("when: {{ capability.op: insert, capability.via: [{via}] }}, facts: inherited")
     };
     let (call, run, both) = (on("call"), on("object-run"), on("call, object-run"));
+    let trigger = on("implicit-trigger");
     let v = check(
         ws.path(),
-        &[("by-call", &call), ("by-run", &run), ("both", &both)],
+        &[
+            ("by-call", &call),
+            ("by-run", &run),
+            ("both", &both),
+            ("by-trigger", &trigger),
+        ],
     );
     // The call or run that each line of evidence names.
     let steps = |rule: &str, procedure: &str| -> Vec<Value> {
@@ -406,6 +434,17 @@ codeunit 50945 "Quill Lent2"
     // `cs0` is the first call, `cs2` the one through the variable.
     let shown = steps("by-call", "CallTwice")[0].to_string();
     assert!(shown.ends_with("cs2\""), "{shown}");
+    // Three kinds of step to one insert: each is kept, not only the best of the others. `RoundThree` also calls
+    // itself: a circle of calls gets a walk for each kind.
+    for rule in ["by-call", "by-run", "by-trigger"] {
+        let found: Vec<String> = (findings(&v, rule).iter())
+            .map(|f| name(ws.path(), f))
+            .collect();
+        for procedure in ["Three", "RoundThree"] {
+            let reports = found.iter().filter(|n| *n == procedure).count();
+            assert_eq!(reports, 1, "{rule}, {procedure}: {found:?}");
+        }
+    }
     // `Mid` leads to two inserts that are equally far. Which one the line names doesn't depend on the run beside it,
     // whichever of the two that reaches.
     let insert = |procedure: &str| -> Vec<Value> {

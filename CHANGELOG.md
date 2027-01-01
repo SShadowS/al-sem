@@ -384,8 +384,8 @@ line says so where it was not asked, or where it answered right.
   the case above, 3.1.0 looked at only one way too. So a procedure that passed such a rule before can be reported now,
   although its code hasn't changed. A report can have more lines of evidence: one for each kind of step.
 - Of several ways with the same kind of step, such as two calls, a rule still sees one.
-- `policy check` needs more time and a little more memory when a rule names `capability.via`, and nothing more when none
-  does.
+- **`policy check` needs more time, and a little more memory, when a rule names `capability.via`:** about a seventh more
+  work on Microsoft's Base Application (ENG-1380 is to make it faster). Policies without it cost the same as before.
 - A rule that doesn't name `capability.via` reports what it did before, and so does every other command.
 - **Not right yet (ENG-1373):** a report can say that an effect is reached "only through a configured workflow" although
   code does the same by another step, which the rule on `capability.via` leaves out. The report itself is right, the word
