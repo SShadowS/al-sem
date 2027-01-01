@@ -411,7 +411,6 @@ fn a_field_is_found_however_its_name_is_spelled() {
         },
         Spelling {
             lost: &["d3 LoopKey", "d3 ReadOne", "d5 LoopAll"],
-            pin: "passed",
             ..right("in quotes", "\"\"\"N\"\"\"", "\"\"\"Flag\"\"\"")
         },
     ] {

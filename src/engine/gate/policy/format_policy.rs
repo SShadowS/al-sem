@@ -13,7 +13,9 @@
 use std::collections::BTreeSet;
 
 use crate::engine::gate::ordered_json::{Jv, serialize_jv};
-use crate::engine::gate::policy::policy_engine::{MAY_SEND, PolicyRunResult, SENDS, WorkflowCalls};
+use crate::engine::gate::policy::policy_engine::{
+    MAY_RAISE, MAY_SEND, PolicyRunResult, SENDS, WorkflowCalls,
+};
 use crate::engine::gate::policy::policy_types::{NotJudged, RuleRunSummary};
 use crate::engine::l5::finding::{EvidenceStep, Finding, SourceAnchor};
 use crate::engine::line_base::{LINE_BASE, shown};
@@ -229,7 +231,24 @@ fn rule_summary_to_jv(s: &RuleRunSummary) -> Jv {
             Jv::Arr(errs.iter().map(|e| Jv::s(e)).collect()),
         ));
     }
+    for (key, names) in [
+        ("unknownTables", &s.unknown.tables),
+        ("unknownFields", &s.unknown.fields),
+    ] {
+        if !names.is_empty() {
+            let names = names.iter().map(|n| Jv::s(n)).collect();
+            pairs.push((key.to_string(), Jv::Arr(names)));
+        }
+    }
+    if s.not_checked() {
+        pairs.push(("notChecked".to_string(), Jv::Bool(true)));
+    }
     Jv::Obj(pairs)
+}
+
+/// The lines under a rule's own line in the text.
+fn notes_of(s: &RuleRunSummary) -> Vec<String> {
+    s.unknown.notes.clone()
 }
 
 // ---------------------------------------------------------------------------
@@ -356,8 +375,8 @@ fn sarif_locations(a: &SourceAnchor) -> Jv {
 }
 
 /// What could not be judged, as notifications of the run: a reader of SARIF counts each result as a
-/// finding.
-fn sarif_invocations(open: &[(&str, &NotJudged)]) -> Jv {
+/// finding. `unknown`: per rule, what it says of the names that aren't found.
+fn sarif_invocations(open: &[(&str, &NotJudged)], unknown: &[(&str, String)]) -> Jv {
     let text = |t: &str| Jv::Obj(vec![("text".to_string(), Jv::s(t))]);
     let mut notes: Vec<Jv> = (open.iter().take(MAX_NOT_JUDGED))
         .map(|(rule, n)| {
@@ -389,6 +408,17 @@ fn sarif_invocations(open: &[(&str, &NotJudged)]) -> Jv {
         notes.push(Jv::Obj(vec![
             ("level".to_string(), Jv::s("warning")),
             ("message".to_string(), text(&more)),
+        ]));
+    }
+    for (rule, note) in unknown {
+        let id = Jv::s(&format!("policy-{rule}"));
+        notes.push(Jv::Obj(vec![
+            (
+                "associatedRule".to_string(),
+                Jv::Obj(vec![("id".to_string(), id)]),
+            ),
+            ("level".to_string(), Jv::s("warning")),
+            ("message".to_string(), text(note)),
         ]));
     }
     Jv::Arr(vec![Jv::Obj(vec![
@@ -468,8 +498,17 @@ pub fn format_policy_sarif(result: &PolicyRunResult, driver_version: &str) -> St
         ("results".to_string(), results),
     ];
     let open = not_judged(result);
-    if !open.is_empty() {
-        run.push(("invocations".to_string(), sarif_invocations(&open)));
+    let unknown: Vec<(&str, String)> = (result.rule_summaries.iter())
+        .flat_map(|s| {
+            let not_checked = (s.not_checked()).then(|| "The rule was not checked.".to_string());
+            (not_checked.into_iter().chain(notes_of(s))).map(|note| (s.rule_id.as_str(), note))
+        })
+        .collect();
+    if !open.is_empty() || !unknown.is_empty() {
+        run.push((
+            "invocations".to_string(),
+            sarif_invocations(&open, &unknown),
+        ));
     }
     let envelope = Jv::Obj(vec![
         (
@@ -494,16 +533,21 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
             n if n == s.routines_matched => " (all only possible)".to_string(),
             n => format!(" ({n} only possible)"),
         };
-        lines.push(format!(
-            "\t{}: evaluated={} matched={}{possible} passed={} skipped(coverage)={} skipped(unknown)={} findings={}",
-            s.rule_id,
-            s.routines_evaluated,
-            s.routines_matched,
-            s.routines_passed,
-            s.routines_skipped_coverage,
-            s.routines_skipped_unknown,
-            s.findings_emitted
-        ));
+        lines.push(if s.not_checked() {
+            format!("\t{}: not checked", s.rule_id)
+        } else {
+            format!(
+                "\t{}: evaluated={} matched={}{possible} passed={} skipped(coverage)={} skipped(unknown)={} findings={}",
+                s.rule_id,
+                s.routines_evaluated,
+                s.routines_matched,
+                s.routines_passed,
+                s.routines_skipped_coverage,
+                s.routines_skipped_unknown,
+                s.findings_emitted
+            )
+        });
+        lines.extend(notes_of(s).iter().map(|n| format!("\t\t{n}")));
     }
     lines.push(String::new());
     let open = not_judged(result);
@@ -513,11 +557,13 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
         } else {
             "No policy findings in the code that could be checked"
         };
-        // Never the all-clear alone while something is open.
-        lines.push(if open.is_empty() {
-            format!("{checked}.")
-        } else {
+        // Never the all-clear alone while something is open, or a rule was not checked.
+        lines.push(if !open.is_empty() {
             format!("{checked}, but not everything could be judged.")
+        } else if result.rule_summaries.iter().any(|s| s.not_checked()) {
+            format!("{checked}, but not every rule was checked.")
+        } else {
+            format!("{checked}.")
         });
     } else {
         lines.push(format!("Findings ({}):", result.findings.len()));
@@ -536,14 +582,18 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
                 let line = shown(at.start_line);
                 format!(" ({}:{line}): {}", at.source_unit_id, f.root_cause)
             } else {
-                // ENG-809: one that is only possible says so, and one that only a workflow sends.
+                // ENG-809, ENG-1384: one that is only possible says so, and one that only a workflow sends.
                 let notes = f
                     .confidence
                     .evidence
                     .iter()
                     .filter_map(|e| e.note.as_deref());
                 notes
-                    .filter(|n| n.starts_with(MAY_SEND) || n.starts_with(SENDS))
+                    .filter(|n| {
+                        [MAY_SEND, MAY_RAISE, SENDS]
+                            .iter()
+                            .any(|s| n.starts_with(s))
+                    })
                     .map(|n| format!(" [{n}]"))
                     .collect()
             };
