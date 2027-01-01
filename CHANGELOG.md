@@ -1748,9 +1748,13 @@ All of these are in 3.1.0 too.
   stored record before it writes, so it writes temporary records only, but
   `prove ... writes-table:<its table>` said `yes`, or `unknown` as for `Bank Pmt. Appl. Rule::LoadRules` in
   the Base Application. It says `no` now, unless the method also writes another record of that table, and
-  `d1` and `d33` no longer report the loops and bulk writes behind such a guard. The bare name doesn't count
+  `d1` and `d33` no longer report the loops and bulk writes behind such a guard, nor `d39` a record that is
+  changed there and handed on without being saved. The bare name doesn't count
   where a parameter, variable or return value is named `IsTemporary` or `Rec`. In a table extension, page or
   codeunit the answer stays as it was.
+- `alsem fingerprint` shows what such a method does to its own record as temporary, and no longer asks for a
+  table permission that only this needed. Compared with an older stored output, those permissions are gone,
+  though the AL code is the same.
 - **A wrong `no`, also in 3.1.0:** what the guard's own `Error` does to the record, as in
   `if not Rec.IsTemporary() then Error('%1', Rec.Delete())`, runs for a stored record. It counted as done to a
   temporary one; now it counts as it would without the guard, also for the checks `explain` lists as coming
