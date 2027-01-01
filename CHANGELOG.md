@@ -391,6 +391,21 @@ line says so where it was not asked, or where it answered right.
   code does the same by another step, which the rule on `capability.via` leaves out. The report itself is right, the word
   "only" isn't.
 
+### Fixed (ENG-1379: a write to `SystemId` was no write)
+
+- Business Central adds the fields `SystemId`, `SystemCreatedAt`, `SystemCreatedBy`, `SystemModifiedAt` and
+  `SystemModifiedBy` to every table. alsem left out code that sets one of them, such as `Cask.SystemId := Id`. So
+  `policy check` passed every procedure for a rule on that field, and a rule on the whole table missed these writes too.
+  Both now count them, and so does d65. Where a procedure also inserts or modifies the record's table, `explain` and
+  `impact` name such a field among those that it sets.
+- **You can see new findings**, where code sets such a field without the check: from a rule that names a table or one of
+  these fields, and from d65, when most of the code that sets the field makes that check. `explain --emit-policy` can write
+  rules for these fields.
+- **A finding can go:** `C.TestField(C.Seal)` right before a write such as `C.Fill := B.SystemId` didn't count as the check
+  on `Seal`, because alsem took `SystemId` for a possible procedure. Now it counts, as with any other field of `B`.
+- Still open: `explain --table ... --field SystemId` (with `--emit-policy` too) and `query touches --field SystemId` say
+  that the table has no such field (ENG-1379), and a write to `SystemRowVersion` is still left out (ENG-244).
+
 ### Fixed (ENG-704: `policy check` passed a procedure whose call it couldn't decide)
 
 - When alsem can't decide which of several procedures of one name a call runs, `policy check` no longer passes the caller

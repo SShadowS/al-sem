@@ -57,6 +57,7 @@ use al_syntax::lower::has_conditional_directive;
 use super::features::PAnchor;
 use super::ir_walk::{ErrorReading, Unproven};
 use super::scope::{ScopeTier, scope_tier};
+use crate::program::model::workspace::SYSTEM_FIELDS;
 
 /// What kind of check a rule is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1421,13 +1422,17 @@ impl Walker<'_, '_> {
     /// which has to be a field for that.
     fn no_call(&self, e: ExprId, reads: &mut Vec<(String, String)>) -> bool {
         let b = self.cx.bindings;
+        let kind = &self.ir().expr(e).kind;
+        // ENG-1379: no table declares the platform's fields, so they stand among the unsure reads.
+        let platform = matches!(kind, ExprKind::Member { member, .. }
+            if (SYSTEM_FIELDS.iter()).any(|f| unquote(member).eq_fold_identifier(f.0)));
         if b.parenless.contains(&e)
             || b.table_procedure.contains_key(&e)
-            || b.unsure_reads.contains(&e)
+            || b.unsure_reads.contains(&e) && !platform
         {
             return false;
         }
-        match &self.ir().expr(e).kind {
+        match kind {
             ExprKind::Literal(_) | ExprKind::DatabaseReference(..) => true,
             ExprKind::Parenthesized(x) | ExprKind::Unary { operand: x, .. } => {
                 self.no_call(*x, reads)
