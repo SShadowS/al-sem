@@ -314,6 +314,18 @@ impl ErrorMarker {
         Self::ALL.into_iter().find(|m| m.text() == rid)
     }
 
+    /// Whether the call raises the error only for some values or records, and which one it meets is
+    /// not known.
+    pub(crate) fn only_may_raise(self) -> bool {
+        match self {
+            Self::TruncateMayBeTemporary | Self::CallMayRaise => true,
+            // No value decides these two, but a write that is pending, or the server's setting. Policy
+            // reports have always called them certain (3.1.0 too).
+            Self::CheckedRun | Self::WriteInTry => false,
+            Self::TruncateTemporary | Self::TruncateSubscribed => false,
+        }
+    }
+
     /// The resource of a fact with this marker.
     fn resource(self) -> Option<String> {
         debug_assert_eq!(Self::of(self.text()), Some(self), "add it to `ALL`");

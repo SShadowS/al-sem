@@ -24,8 +24,8 @@ use crate::engine::gate::policy::predicate_fields::{
 };
 use crate::engine::gate::policy::unknown_names::UnknownNames;
 use crate::engine::l4::capability_cone::{
-    CapabilityExtra, CapabilityFact, capability_via_for_edge_kind, configured_fact_test,
-    direct_coverage_gap, extra_is_possible,
+    CapabilityExtra, CapabilityFact, ErrorMarker, capability_via_for_edge_kind,
+    configured_fact_test, direct_coverage_gap, extra_is_possible,
 };
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{FactRef, InheritedFacts, InheritedSlice};
@@ -780,8 +780,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             drop_second_rows(model, &routine.id, by_method, &mut matched_facts);
             if !matched_facts.is_empty() {
                 summary.routines_matched += 1;
-                let note =
-                    (by_method.then(|| method_note(model, &routine.id, &matched_facts))).flatten();
+                let note = match_note(model, &routine.id, by_method, &matched_facts);
                 summary.routines_matched_possible +=
                     usize::from(note.as_ref().is_some_and(|n| n.possible));
                 let finding = emit_match_finding(rule, routine, model, &matched_facts, note);
@@ -1158,6 +1157,16 @@ fn is_possible(f: &FactRef<'_>) -> bool {
 /// How the text of a possible call starts ([`may_send`]).
 pub(super) const MAY_SEND: &str = "may send ";
 
+/// ENG-1384: whether `f` is an error that comes only for some values or records.
+fn may_raise(f: &FactRef<'_>) -> bool {
+    f.op() == "error-implicit"
+        && (f.resource_id().and_then(ErrorMarker::of)).is_some_and(ErrorMarker::only_may_raise)
+}
+
+/// The text of such an error ([`may_raise`]).
+pub(super) const MAY_RAISE: &str =
+    "may raise an error: that depends on a value or a record that alsem doesn't know";
+
 /// Whether `rule` asks for the HTTP method. One that doesn't ("any HTTP") gets no word about it: of
 /// `if Push then Client.Post(..) else Client.Get(..)` neither method is certain, but a request is.
 fn asks_the_method(rule: &Rule) -> bool {
@@ -1244,9 +1253,9 @@ fn drop_second_rows(
     });
 }
 
-/// What the report on routine `id` says of its HTTP calls `matched`.
-struct MethodNote {
-    /// None of the calls that decide is certain.
+/// What the report on routine `id` says of the facts `matched`.
+struct MatchNote {
+    /// None of the facts that decide is certain.
     possible: bool,
     text: String,
 }
@@ -1254,28 +1263,46 @@ struct MethodNote {
 /// ENG-809: a certain call that only a configured workflow reaches doesn't make those that code
 /// reaches certain, so the text names both. Without a call by code the workflow's decide. `None`:
 /// code surely sends, or only a workflow reaches something else that the rule forbids too.
-fn method_note(model: &PolicyModel, id: &str, matched: &[FactRef<'_>]) -> Option<MethodNote> {
+///
+/// ENG-1384: an error that [`may_raise`] is possible for every rule, an HTTP call only for one that
+/// asks for the method (`by_method`). Beside such an error a workflow's certain effect keeps the
+/// report certain, a request too, unlike above: nothing certain may turn possible through it.
+fn match_note(
+    model: &PolicyModel,
+    id: &str,
+    by_method: bool,
+    matched: &[FactRef<'_>],
+) -> Option<MatchNote> {
     let (configured, code): (Vec<FactRef<'_>>, Vec<FactRef<'_>>) =
         (matched.iter().copied()).partition(|f| model.only_configured(id, f));
     let judged = if code.is_empty() { &configured } else { &code };
-    let possible = judged.iter().all(is_possible);
-    let sends = workflow_calls(model, id, matched).sends;
+    let (raises, others): (Vec<FactRef<'_>>, Vec<FactRef<'_>>) =
+        (judged.iter().copied()).partition(may_raise);
+    let only_may = |f: &FactRef<'_>| may_raise(f) || (by_method && is_possible(f));
+    let decide = if raises.is_empty() { judged } else { matched };
+    let possible = decide.iter().all(only_may);
+    let sends = if by_method {
+        workflow_calls(model, id, matched).sends
+    } else {
+        BTreeSet::new()
+    };
     let methods = listed(&sends);
+    let may = match (others.is_empty(), raises.is_empty()) {
+        (true, _) => MAY_RAISE.to_string(),
+        (false, true) => may_send(&others),
+        (false, false) => format!("{}; {MAY_RAISE}", may_send(&others)),
+    };
     let text = match (possible, code.is_empty()) {
         (false, false) => return None,
         (false, true) if sends.is_empty() => return None,
         (false, true) => format!("{SENDS}{methods} {IF_SET_UP}: reached {ONLY_CONFIGURED}"),
-        (true, true) => format!(
-            "{}; reached {ONLY_CONFIGURED}, {IF_SET_UP}",
-            may_send(judged)
-        ),
-        (true, false) if sends.is_empty() => may_send(judged),
-        (true, false) => format!(
-            "{}; a configured workflow ({DISPATCHER}) {SENDS}{methods}, but {IF_SET_UP}",
-            may_send(judged)
-        ),
+        (true, true) => format!("{may}; reached {ONLY_CONFIGURED}, {IF_SET_UP}"),
+        (true, false) if sends.is_empty() => may,
+        (true, false) => {
+            format!("{may}; a configured workflow ({DISPATCHER}) {SENDS}{methods}, but {IF_SET_UP}")
+        }
     };
-    Some(MethodNote { possible, text })
+    Some(MatchNote { possible, text })
 }
 
 fn emit_match_finding(
@@ -1283,7 +1310,7 @@ fn emit_match_finding(
     routine: &ModelRoutine,
     model: &PolicyModel,
     matched: &[FactRef<'_>],
-    note: Option<MethodNote>,
+    note: Option<MatchNote>,
 ) -> Finding {
     let root_cause_key = format!("policy-{}/match/{}", rule.id, routine.id);
     let primary_location = build_primary_location(routine);
@@ -1322,6 +1349,8 @@ fn emit_match_finding(
                 suffix,
                 if by_method && is_possible(fact) {
                     format!(", {}", may_send(&[*fact]))
+                } else if may_raise(fact) {
+                    format!(", {MAY_RAISE}")
                 } else {
                     String::new()
                 },
@@ -1368,7 +1397,7 @@ fn emit_match_finding(
         severity: rule.severity.clone(),
         confidence: FindingConfidence {
             level: match &note {
-                Some(MethodNote { possible: true, .. }) => "possible",
+                Some(MatchNote { possible: true, .. }) => "possible",
                 _ => "likely",
             }
             .to_string(),

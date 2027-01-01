@@ -318,6 +318,7 @@ mod cli_eng135_platform_writers;
 mod cli_eng1368_unknown_names;
 mod cli_eng1370_every_way;
 mod cli_eng1379_system_fields;
+mod cli_eng1384_may_raise;
 mod cli_eng15_ext_triggers;
 mod cli_eng165_commit_between;
 mod cli_eng168_focus;

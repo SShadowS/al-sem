@@ -452,6 +452,24 @@ line says so where it was not asked, or where it answered right.
 - A space before or after the table's name or number no longer gives a wrong `no` for `writes-table`. 3.1.0 has the same
   fault.
 
+### Changed (ENG-1384: `policy check` says when an error only may happen)
+
+- A policy rule that doesn't ask for a `capability.op` or `capability.resourceKind` (for example only
+  `capability.via: self`, or one that only excludes some kinds) also finds calls that raise an error only for some values, such as
+  `Token.AsObject()` or a division. alsem 3.1.0 didn't know these errors, so such reports are new since then. They read
+  like certain ones, also where the code checks the value first
+  (`if not Token.IsObject() then exit; Object := Token.AsObject();`).
+- Now they are marked as possible, as a possible HTTP method is:
+  - The report's text says `may raise an error: that depends on a value or a record that alsem doesn't know`. So does a
+    `Truncate` of a record that may be temporary.
+  - When nothing certain matches beside it, the report's confidence is `possible`, and the rule's
+    `routinesMatchedPossible` counts the procedure. Otherwise the report stays as sure as it was, and only the error's own
+    line in `evidencePath` has the words.
+- Such a report still counts as a match and is still shown. The checks themselves aren't read yet.
+- "May raise" also stands for a call that always fails because of a mistake in the code, such as
+  `XmlElement.Create('a b')`, and where only the caller makes it certain: a procedure that truncates its `var` record may
+  raise, also for a caller that always passes a temporary one.
+
 ### Changed (ENG-1368: `policy check` says when a rule names a table or a field that it doesn't find)
 
 - A rule that names such a table (`write.table`, `capability.resource.table.name`) or field (`write.field`) matched
@@ -1143,8 +1161,8 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
   `Periods[ColumnNo]."Starts On"`.
 - `explain` and `digest` count such a division among the errors "for some values". The two texts that spoke of a platform
   call only now say "a platform call or division" and "whether that happens here is not known".
-- **`alsem policy check`:** a rule of your own on `capability.resourceKind: error` now also fires for such a division,
-  though it fails only for some values.
+- **`alsem policy check`:** a rule of your own that doesn't ask for a `capability.op` or `capability.resourceKind` now also
+  fires for such a division, though it fails only for some values (ENG-1384 marks it).
 
 ### Fixed (ENG-809: a policy on one HTTP method missed it behind a nearer call with another)
 
@@ -2734,8 +2752,9 @@ ends, and shows what both clients printed.
   - in `prove … commit-between`: the label `for-some-values`, in `labels` and `conditional`;
   - an effect only a configured workflow runs: `resourceId` `call-may-raise`, and
     `errorsForSomeValues` among the `kinds`.
-- **`alsem policy check`:** a rule of your own on `capability.resourceKind: error` now also fires for
-  errors that depend on a value, and cannot tell them apart. No bundled rule looks at errors.
+- **`alsem policy check`:** a rule of your own that doesn't ask for a `capability.op` or
+  `capability.resourceKind` now also fires for errors that depend on a value. ENG-1384 marks them. No rule can
+  ask for these errors, and no bundled rule looks at them.
 - **`alsem diff`:** give the older file as the old side. A snapshot an older alsem wrote does not hold
   these errors, so as the new side it reports them as lost.
 - `prove`'s document version is 2.20.0, and 2.21.0 for a filtered document (the new reason and

@@ -13,7 +13,9 @@
 use std::collections::BTreeSet;
 
 use crate::engine::gate::ordered_json::{Jv, serialize_jv};
-use crate::engine::gate::policy::policy_engine::{MAY_SEND, PolicyRunResult, SENDS, WorkflowCalls};
+use crate::engine::gate::policy::policy_engine::{
+    MAY_RAISE, MAY_SEND, PolicyRunResult, SENDS, WorkflowCalls,
+};
 use crate::engine::gate::policy::policy_types::{NotJudged, RuleRunSummary};
 use crate::engine::l5::finding::{EvidenceStep, Finding, SourceAnchor};
 use crate::engine::line_base::{LINE_BASE, shown};
@@ -580,14 +582,18 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
                 let line = shown(at.start_line);
                 format!(" ({}:{line}): {}", at.source_unit_id, f.root_cause)
             } else {
-                // ENG-809: one that is only possible says so, and one that only a workflow sends.
+                // ENG-809, ENG-1384: one that is only possible says so, and one that only a workflow sends.
                 let notes = f
                     .confidence
                     .evidence
                     .iter()
                     .filter_map(|e| e.note.as_deref());
                 notes
-                    .filter(|n| n.starts_with(MAY_SEND) || n.starts_with(SENDS))
+                    .filter(|n| {
+                        [MAY_SEND, MAY_RAISE, SENDS]
+                            .iter()
+                            .any(|s| n.starts_with(s))
+                    })
                     .map(|n| format!(" [{n}]"))
                     .collect()
             };
