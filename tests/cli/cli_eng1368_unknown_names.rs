@@ -879,6 +879,37 @@ fn an_extension_of_one_of_two_tables_makes_both_unsure() {
     }
 }
 
+/// In a package without source, an extension may have the number and the name of a table of its own app. The
+/// table is still one.
+/// DISCRIMINATION: without the question for a table of that name in `of_an_extension`, no app has Far Kiln.
+#[test]
+fn a_table_stays_one_beside_an_extension_with_its_number_and_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = own_app(dir.path(), OWN);
+    let table = |n: u32, name: &str| {
+        format!(
+            r#"{{"Id":{n},"Name":"{name}","Fields":[{{"Id":1,"Name":"Mark","TypeDefinition":{{"Name":"Integer"}}}}],"Keys":[{{"Name":"PK","FieldNames":["Mark"]}}]}}"#
+        )
+    };
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","Tables":[{},{}],
+"TableExtensions":[{{"Id":53811,"Name":"Far Kiln","TargetObject":"Far Bin","Fields":[{{"Id":53813,"Name":"Ember","TypeDefinition":{{"Name":"Integer"}}}}]}}],
+"AppId":"{FAR_ID}","Name":"Far","Publisher":"t","Version":"1.0.0.0"}}"#,
+        table(53811, "Far Kiln"),
+        table(53812, "Far Bin")
+    );
+    crate::symbol_app::write_symbol_app(
+        &ws.join(".alpackages/t_Far_1.0.0.0.app"),
+        FAR_ID,
+        "Far",
+        "1.0.0.0",
+        &symbols,
+    );
+    let row: Row = ("table", "write.table: Far Kiln", "", true, &[]);
+    let text = run(&ws, &[&row], "human");
+    assert_eq!(shown(&text, "table"), [COUNTED], "{text}");
+}
+
 /// A table keeps the first of two fields with one number: the other one is declared all the same.
 /// DISCRIMINATION: without the `declare` part of `an_extension_may_add`, Cord is "does not have".
 #[test]
