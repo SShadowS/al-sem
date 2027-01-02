@@ -171,7 +171,7 @@ const CONFIDENCE_VALUES: &[&str] = &[
     "unresolved",
 ];
 
-const VIA_VALUES: &[&str] = &[
+pub(super) const VIA_VALUES: &[&str] = &[
     "self",
     "call",
     "object-run",

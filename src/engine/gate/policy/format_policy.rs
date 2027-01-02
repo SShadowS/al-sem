@@ -242,13 +242,20 @@ fn rule_summary_to_jv(s: &RuleRunSummary) -> Jv {
     }
     if s.not_checked() {
         pairs.push(("notChecked".to_string(), Jv::Bool(true)));
+    } else if let Some(seen) = s.passed_not_fully_seen.to_jv() {
+        pairs.push(("passedNotFullySeen".to_string(), seen));
     }
     Jv::Obj(pairs)
 }
 
-/// The lines under a rule's own line in the text.
+/// The lines under a rule's own line in the text. The SARIF has only the first kind: a notification there is
+/// a warning, and a pass that wasn't fully seen is common.
 fn notes_of(s: &RuleRunSummary) -> Vec<String> {
-    s.unknown.notes.clone()
+    let mut notes = s.unknown.notes.clone();
+    if !s.not_checked() {
+        notes.extend(s.passed_not_fully_seen.note(s.routines_passed));
+    }
+    notes
 }
 
 // ---------------------------------------------------------------------------
@@ -501,7 +508,10 @@ pub fn format_policy_sarif(result: &PolicyRunResult, driver_version: &str) -> St
     let unknown: Vec<(&str, String)> = (result.rule_summaries.iter())
         .flat_map(|s| {
             let not_checked = (s.not_checked()).then(|| "The rule was not checked.".to_string());
-            (not_checked.into_iter().chain(notes_of(s))).map(|note| (s.rule_id.as_str(), note))
+            (not_checked
+                .into_iter()
+                .chain(s.unknown.notes.iter().cloned()))
+            .map(|note| (s.rule_id.as_str(), note))
         })
         .collect();
     if !open.is_empty() || !unknown.is_empty() {

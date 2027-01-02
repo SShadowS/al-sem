@@ -898,6 +898,8 @@ fn attach_program_calls_with(
             .apps
             .iter()
             .any(|u| u.id == snap.workspace_app && !u.declared_deps.is_empty());
+    calls.needed_app_loaded =
+        (graph.apps.find(&snap.workspace_app)).is_some_and(|a| graph.topology.closure(a).len() > 1);
     // Engine-switch S4.2: the detector event graph, from the same program build;
     // each row's node is `row_nodes.node_of` (#160 step 11b §4.2).
     let mut events = {

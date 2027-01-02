@@ -470,6 +470,29 @@ line says so where it was not asked, or where it answered right.
   `XmlElement.Create('a b')`, and where only the caller makes it certain: a procedure that truncates its `var` record may
   raise, also for a caller that always passes a temporary one.
 
+### Added (ENG-1365: `policy check` says how many procedures pass although alsem didn't see everything they run)
+
+- A procedure passes a rule when alsem finds nothing in it that the rule forbids. It also passed, with no remark, when it
+  calls something alsem can't look into, such as an interface that another app may implement. Now a line under the rule
+  says how many of the passed procedures that is, and the three most frequent reasons. Nothing else changes: the counts,
+  the findings and the exit code are the same.
+- To keep such procedures from passing, write `requireCoverage: complete` in the rule.
+- Where only the procedure's own body can break the rule (`facts: direct`, `capability.via: self`, or a rule with
+  `requires`), only gaps in that body count, such as an `#if` inside a statement: alsem reads one of its versions. A rule
+  with `requires` can't have `requireCoverage`, so the line doesn't advise it there.
+- The line counts procedures, and only for what alsem knows it didn't see. No line doesn't prove that it saw everything.
+  Two examples: with `--single-app`, the table triggers and subscribers of another app that has its source are left out and
+  not counted. Also without it, a trigger of another app's table isn't counted when only an XMLport import runs it. For a
+  rule about the own body, two gaps aren't counted either: code that a parse error in another object took away, and a call
+  that may be the platform's or a procedure's. For a rule with `requires` there is a third: a field written through a
+  `RecordRef`, or on a record whose table alsem can't tell.
+- In the JSON, a rule's entry in `ruleSummaries` has the new field `passedNotFullySeen`, only when there is something to
+  say: how many procedures, each reason with its count (one procedure can have several), and the names of the first 100.
+  `routinesNotListed` says how many names were left out. The SARIF output doesn't show such
+  passes, only the text and the JSON do: a warning for each rule would be noise. The JSON gives two reasons for a run that
+  alsem can't follow (`object-run-unresolved`, and `dynamic-dispatch` or `unresolved-call`). The text says only the
+  second, which tells why.
+
 ### Changed (ENG-1368: `policy check` says when a rule names a table or a field that it doesn't find)
 
 - A rule that names such a table (`write.table`, `capability.resource.table.name`) or field (`write.field`) matched

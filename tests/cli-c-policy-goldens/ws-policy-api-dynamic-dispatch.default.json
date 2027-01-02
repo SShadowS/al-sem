@@ -25,7 +25,23 @@
       "routinesSkippedCoverage": 0,
       "routinesSkippedUnknown": 0,
       "routinesPassed": 1,
-      "findingsEmitted": 0
+      "findingsEmitted": 0,
+      "passedNotFullySeen": {
+        "routines": 1,
+        "reasons": [
+          {
+            "reason": "dynamic-dispatch",
+            "routines": 1
+          },
+          {
+            "reason": "object-run-unresolved",
+            "routines": 1
+          }
+        ],
+        "first": [
+          "Page \"Dispatcher API\"::OnAction"
+        ]
+      }
     },
     {
       "ruleId": "api-no-user-dynamic-dispatch",
@@ -43,7 +59,23 @@
       "routinesSkippedCoverage": 0,
       "routinesSkippedUnknown": 0,
       "routinesPassed": 1,
-      "findingsEmitted": 0
+      "findingsEmitted": 0,
+      "passedNotFullySeen": {
+        "routines": 1,
+        "reasons": [
+          {
+            "reason": "dynamic-dispatch",
+            "routines": 1
+          },
+          {
+            "reason": "object-run-unresolved",
+            "routines": 1
+          }
+        ],
+        "first": [
+          "Page \"Dispatcher API\"::OnAction"
+        ]
+      }
     },
     {
       "ruleId": "exposed-root-no-isolated-storage-write",
@@ -52,7 +84,23 @@
       "routinesSkippedCoverage": 0,
       "routinesSkippedUnknown": 0,
       "routinesPassed": 1,
-      "findingsEmitted": 0
+      "findingsEmitted": 0,
+      "passedNotFullySeen": {
+        "routines": 1,
+        "reasons": [
+          {
+            "reason": "dynamic-dispatch",
+            "routines": 1
+          },
+          {
+            "reason": "object-run-unresolved",
+            "routines": 1
+          }
+        ],
+        "first": [
+          "Page \"Dispatcher API\"::OnAction"
+        ]
+      }
     },
     {
       "ruleId": "install-codeunit-no-business-data-writes",

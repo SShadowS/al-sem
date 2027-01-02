@@ -15,10 +15,12 @@
 //!   - [`predicate_evaluator`] — 4 operators + Kleene tristate (full / applicability).
 //!   - [`policy_engine`]    — per rule×routine eval, coverage gate, 3 finding variants.
 //!   - [`unknown_names`]    — the tables and fields a rule names and alsem doesn't find.
+//!   - [`not_fully_seen`]   — the routines that pass although alsem didn't see all they run.
 //!   - [`format_policy`]    — `policy.check` envelope + human/json/sarif.
 //!   - [`pipeline`]         — `run_policy_check` / `run_policy_explain` CLI drivers.
 
 pub mod format_policy;
+pub mod not_fully_seen;
 pub mod pipeline;
 pub mod policy_engine;
 pub mod policy_loader;

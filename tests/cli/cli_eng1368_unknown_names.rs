@@ -584,6 +584,15 @@ fn a_name_that_may_be_elsewhere_could_not_be_checked() {
             }
         };
         let kilm = table("the table \"Kilm\"");
+        let mut except = vec![COUNTED.to_string(), format!("except: {kilm}")];
+        if far {
+            // ENG-1365: this rule asks about calls too, and the one procedure that passes is in the torn file.
+            except.push(
+                "For 1 of 1 passed procedures, alsem didn't see everything they run: code lost to a parse error (1). \
+                 With `requireCoverage: complete` they don't pass."
+                    .to_string(),
+            );
+        }
         let want = [
             (
                 "c-pin",
@@ -605,10 +614,7 @@ fn a_name_that_may_be_elsewhere_could_not_be_checked() {
             ),
             ("a-found", vec![COUNTED.to_string()]),
             ("b-pin", vec![NOT.to_string(), format!("when: {kilm}")]),
-            (
-                "b-except",
-                vec![COUNTED.to_string(), format!("except: {kilm}")],
-            ),
+            ("b-except", except),
         ];
         for (id, lines) in want {
             assert_eq!(shown(&text, id), lines, "far {far}: {id}\n{text}");
