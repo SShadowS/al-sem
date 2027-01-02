@@ -6433,9 +6433,10 @@ fn land_gh_ci_term_to_land_cleans_up() {
 
     r.reset_calls();
     r.gh_answers(GH_LIST, &[GH_PENDING]);
-    let hook = "trap 'echo cdo-got-TERM >> \"$STUB_LOG\"; exit 143' TERM; sleep 60 & wait";
+    let hook = "trap 'echo cdo-got-TERM >> \"$STUB_LOG\"; exit 143' TERM; \
+                echo cdo-ready >> \"$STUB_LOG\"; sleep 60 & wait";
     let mut child = spawn_gh_land(&r, &["tools/tls-59-x"], &[("STUB_CDO_GATE_HOOK", hook)]);
-    wait_for_call(&r, "cdo-gate --skip-proven /cdo-ws");
+    wait_for_call(&r, "cdo-ready");
     // SAFETY: as above.
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let status = child.wait().unwrap();
@@ -6534,8 +6535,9 @@ fn land_gh_ci_ignores_a_second_signal_while_it_undoes() {
     let r = repo();
     r.gh_answers(GH_LIST, &[GH_PENDING]);
     let pidfile = r.root.join("child.pid");
+    // The child names itself once it is TERM-proof; `exec` keeps the pid.
     let hook = format!(
-        "(trap '' TERM; exec sleep 77) & echo $! > '{}'; trap 'exit 143' TERM; wait",
+        "trap 'exit 143' TERM; sh -c 'trap \"\" TERM; echo $$ > \"$0\"; exec sleep 77' '{}' & wait",
         pidfile.display()
     );
     let mut child = spawn_gh_land(
@@ -6543,7 +6545,14 @@ fn land_gh_ci_ignores_a_second_signal_while_it_undoes() {
         &["tools/tls-58-x"],
         &[("STUB_CDO_GATE_HOOK", &hook), ("LAND_CDO_STOP_S", "3")],
     );
-    wait_for_call(&r, "cdo-gate --skip-proven /cdo-ws");
+    let t0 = std::time::Instant::now();
+    while !std::fs::read_to_string(&pidfile).is_ok_and(|s| s.ends_with('\n')) {
+        assert!(
+            t0.elapsed().as_secs() < 60,
+            "cdo-gate's child never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     // SAFETY: TERM to the land process this test started, twice.
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     std::thread::sleep(std::time::Duration::from_secs(1));

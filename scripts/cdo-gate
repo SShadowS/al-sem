@@ -2409,8 +2409,8 @@ echo "cdo-gate: CDO_WS=$CDO_WS ENFORCE_CDO_WS=1"
 # tree (owner, 2026-12-21: never in the public repo), as blobs named by their
 # sha256; the committed tests/cli-output-goldens/cdo.manifest names this tree's.
 # The store: ALSEM_CDO_GOLDENS, else beside the CDO workspace's checkout
-# (tests/common/cdo_goldens.rs, the same rule). A run with the output phase
-# FAILS here, before anything is built, when the store or any blob the
+# (tests/common/cdo_goldens.rs, the same rule). A run with a phase that reads
+# it FAILS here, before anything is built, when the store or any blob the
 # manifest names is missing or does not hash to its name: never a skip.
 cdo_goldens_dir() {
     if [[ -n "${ALSEM_CDO_GOLDENS:-}" ]]; then
@@ -2427,7 +2427,7 @@ cdo_goldens_dir() {
 # real run pass without the store: the output_cdo tests read the real manifest
 # and store and fail under ENFORCE_CDO_WS=1; and land refuses any test hook.
 cdo_goldens_check() { # prints why the store fails, returns 1
-    local dir m h name got n=0
+    local dir m h name got n=0 gone=0 bad=0
     if [[ -n "${CDO_GATE_TEST_GOLDENS:-}" ]]; then
         dir=$CDO_GATE_TEST_GOLDENS m=$CDO_GATE_TEST_GOLDENS/manifest
     else
@@ -2436,16 +2436,22 @@ cdo_goldens_check() { # prints why the store fails, returns 1
     fi
     [[ -s "$m" ]] || { echo "no manifest $m"; return 1; }
     [[ -d "$dir/blobs" ]] || { echo "no private CDO goldens at $dir"; return 1; }
-    # `|| [[ -n $h ]]`: a last line with no newline is checked too.
+    # `|| [[ -n $h ]]`: a last line with no newline is checked too. Counts only, no names.
     while read -r h name || [[ -n "$h" ]]; do
-        [[ "$h" =~ ^[0-9a-f]{64}$ && -n "$name" ]] || { echo "a bad manifest line: $h $name"; return 1; }
-        got=$(sha256sum <"$dir/blobs/$h" 2>/dev/null) || { echo "$name: no blob $h in $dir"; return 1; }
-        [[ "${got:0:64}" == "$h" ]] || { echo "$name: the blob $h in $dir does not hash to its name"; return 1; }
         n=$((n + 1))
+        [[ "$h" =~ ^[0-9a-f]{64}$ && -n "$name" ]] || { echo "line $n of $m is no golden"; return 1; }
+        if ! got=$(sha256sum 2>/dev/null <"$dir/blobs/$h"); then
+            gone=$((gone + 1))
+        elif [[ "${got:0:64}" != "$h" ]]; then
+            bad=$((bad + 1))
+        fi
     done <"$m"
     ((n > 0)) || { echo "the manifest names no golden"; return 1; }
+    ((gone + bad == 0)) || { echo "of $n blobs, $gone missing and $bad damaged in $dir"; return 1; }
 }
-if [[ "$only_given" != 1 || " ${only_phases[*]} " == *" output_cdo "* ]]; then
+# Every phase but lsp and l4 reads the store.
+goldens_phases=' (program_resolve_harness|lib_cdo|output_cdo|output_cdo_impact) '
+if [[ "$only_given" != 1 || " ${only_phases[*]} " =~ $goldens_phases ]]; then
     if ! why=$(cdo_goldens_check); then
         echo "cdo-gate: FAILED: the private CDO goldens: $why" >&2
         exit 1
@@ -2967,16 +2973,21 @@ run_phase() {
     return "$rc"
 }
 
-# ⟨TLS-524⟩ cargo_noted <cargo's arguments>: a cargo call after the test build that may build
-# again (a file changed since), under an in-flight record of the calling shell's own (as
-# target_heal.py's, whose `done` removes it): a kill in it makes the next run reset the folder.
-# A call that failed keeps its record (why: at the heal_done after the test build).
-cargo_noted() {
+# ⟨TLS-528⟩ heal_note: an in-flight record of the calling shell's own in the cdo folder, as
+# target_heal.py's (`heal_done` removes it): a kill while it lies there makes the next run
+# reset the folder.
+heal_note() {
     local me=$BASHPID start dir="$heal_td/cdo/.heal-inflight"
     start=$(heal_pstart "$me") && mkdir -p "$dir" && : > "$dir/$me.$start" || {
         echo "cdo-gate: no in-flight record could be written in $dir; not building"
         return 1
     }
+}
+# ⟨TLS-524⟩ cargo_noted <cargo's arguments>: a cargo call after the test build that may build
+# again (a file changed since), under such a record.
+# A call that failed keeps its record (why: at the heal_done after the test build).
+cargo_noted() {
+    heal_note || return
     cargo "$@" || return
     heal_done
 }
@@ -3053,6 +3064,9 @@ if [[ -n "$gwhy" ]]; then
     exit 1
 fi
 heal_target cdo-gate cdo || exit 1
+# ⟨TLS-528⟩ Its in-flight record goes at once and comes back for the test build (heal_note):
+# nothing is built in this folder before it, and the speed build can come first.
+heal_done
 # ⟨TLS-516⟩ The jobs a build may use, for the summary; cdo-speed's own build follows the same rule.
 jobs_said="the test build ${CARGO_BUILD_JOBS:-as cargo chooses}"
 ! mem_small || jobs_said+=" (1 for large test programs other than the lib's)"
@@ -3158,7 +3172,7 @@ build_tests() {
         env "${step[@]}" </dev/null || return
     done < <(build_steps "${build_targets[@]}")
 }
-if ! run_phase build build_tests; then
+if ! { heal_note && run_phase build build_tests; }; then
     tail -n 60 "$logs/build.log"
     if [[ "$speed" -eq 1 && -z "$speed_build_rc" ]]; then
         stop_speed_build

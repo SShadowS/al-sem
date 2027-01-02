@@ -375,7 +375,7 @@ line says so where it was not asked, or where it answered right.
   counts stay as they were; only a search that stopped at its state budget may now finish and find more. The figures
   about the search itself get smaller (`states`, `maxHops`, `perRootStates`, `unionStates`).
 - The fix for read-only pages (ENG-1279, below) makes the search longer. Asked for many routines at once, `impact` needs
-  about x0.95 of the instructions that it needed with that fix alone, so the two together cost no more than before
+  x0.94 to x0.98 of the instructions that it needed with that fix alone, so the two together cost no more than before
   (one-shot command, IR cache off).
 
 ### Fixed (ENG-1370: a policy rule on `capability.via` saw only one way to an effect)
@@ -2567,6 +2567,14 @@ All of these are in 3.1.0 too.
 - When `roots.config.json` exists but can't be used as a whole (unreadable, no JSON object, a `version` other than
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
+
+### Fixed (TLS-528: a `cdo-gate` run stopped before its test build cost the next run a full build)
+
+- The note "a build runs here" (TLS-524, below) lay in the test build's folder from the check of that folder on, so also
+  while only the speed check's programs were built, in a folder of their own. A run stopped then made the next one build
+  all tests from nothing. Now the note lies there only while something is built there.
+- `cdo-gate --only` with `harness`, `lib` or `impact` checks before it builds anything that the private expected results
+  are all there. Only `output` did; the other three failed after the build. The message counts what is missing or damaged.
 
 ### Fixed (TLS-524: a slow test build, and a slowdown nobody was told about)
 
