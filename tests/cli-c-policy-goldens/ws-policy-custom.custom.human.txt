@@ -8,6 +8,7 @@ Rule summaries:
 	cust-field-rule: evaluated=7 matched=1 passed=0 skipped(coverage)=0 skipped(unknown)=0 findings=1
 	cust-not-rule: evaluated=7 matched=3 passed=4 skipped(coverage)=0 skipped(unknown)=0 findings=3
 	cust-unknown-table: evaluated=7 matched=0 passed=6 skipped(coverage)=0 skipped(unknown)=1 findings=1
+		For 1 of 6 passed procedures, alsem didn't see everything they run: an object that is only known at run time (1). With `requireCoverage: complete` they don't pass.
 
 Findings (8):
 	[high] policy-cust-all-rule — Event subscribers must not commit (all-kind rule)

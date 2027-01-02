@@ -478,6 +478,7 @@ impl PolicyJob<'_> {
                 if !cut.is_empty() {
                     for s in &mut out.rule_summaries {
                         s.routines_skipped_unknown += std::mem::take(&mut s.routines_passed);
+                        s.passed_not_fully_seen = Default::default();
                         s.not_judged.push(NotJudged {
                             at: None,
                             reason: format!("object header cut by `#if` in {cut}, not read"),
@@ -486,6 +487,8 @@ impl PolicyJob<'_> {
                     }
                 }
                 for s in &mut out.rule_summaries {
+                    s.passed_not_fully_seen.single_app =
+                        opts.single_app && resolved.calls.needed_app_loaded;
                     if let Some(rule) = policy.rules.iter().find(|r| r.id == s.rule_id) {
                         s.unknown = UnknownNames::of(rule, resolved);
                     }

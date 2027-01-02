@@ -3,9 +3,12 @@ Policy check — default
 
 Rule summaries:
 	api-no-interactive-ui: evaluated=1 matched=0 passed=1 skipped(coverage)=0 skipped(unknown)=0 findings=0
+		For 1 of 1 passed procedures, alsem didn't see everything they run: an object that is only known at run time (1). With `requireCoverage: complete` they don't pass.
 	api-no-user-dynamic-dispatch: evaluated=1 matched=1 passed=0 skipped(coverage)=0 skipped(unknown)=0 findings=1
 	exposed-root-no-direct-ledger-write: evaluated=1 matched=0 passed=1 skipped(coverage)=0 skipped(unknown)=0 findings=0
+		For 1 of 1 passed procedures, alsem didn't see everything they run: an object that is only known at run time (1). With `requireCoverage: complete` they don't pass.
 	exposed-root-no-isolated-storage-write: evaluated=1 matched=0 passed=1 skipped(coverage)=0 skipped(unknown)=0 findings=0
+		For 1 of 1 passed procedures, alsem didn't see everything they run: an object that is only known at run time (1). With `requireCoverage: complete` they don't pass.
 	install-codeunit-no-business-data-writes: evaluated=1 matched=0 passed=0 skipped(coverage)=0 skipped(unknown)=0 findings=0
 	no-commit-in-event-subscribers: evaluated=1 matched=0 passed=0 skipped(coverage)=0 skipped(unknown)=0 findings=0
 	no-commit-in-triggers: evaluated=1 matched=0 passed=0 skipped(coverage)=0 skipped(unknown)=0 findings=0
