@@ -1176,8 +1176,12 @@ fn plain_runs_get_the_places_in_arrival_order() {
     assert!(text.contains("runs held by x since "), "{text}");
     assert!(text.contains("/held by ?;"), "{text}");
     let mut waiting = Vec::new();
-    for (i, lane) in ["d", "e", "f"].into_iter().enumerate() {
-        waiting.push(job(&h, lane, &[], "echo \"$2\" >> \"$1/order\""));
+    // ⟨TLS-529⟩ With two places a short run (`e`) changes nothing in the order.
+    for (i, (lane, short)) in [("d", &[][..]), ("e", &["--short"]), ("f", &[])]
+        .into_iter()
+        .enumerate()
+    {
+        waiting.push(job(&h, lane, short, "echo \"$2\" >> \"$1/order\""));
         until("it waits", &|| {
             std::fs::read_dir(h.path("home/work/locks/queue-run"))
                 .is_ok_and(|names| names.count() == i + 1)
@@ -1666,6 +1670,219 @@ fn on_the_nuc_all_runs_wait_in_one_line() {
     let order = || std::fs::read_to_string(h.path("home-nuc/order")).unwrap_or_default();
     until("all three ran", &|| order().lines().count() == 3);
     assert_eq!(order(), "d\nb\ne\n");
+}
+
+/// The NUC's one place, held by a long run `x` (`hold.sh go`) until `home-nuc/go` is there; `line.sh <word>` notes
+/// its word in `home-nuc/order`.
+fn nuc_in_use(h: &Host) -> crate::cdo_slot::Reap {
+    h.published();
+    std::fs::create_dir_all(h.path("home-nuc/work")).unwrap();
+    std::fs::write(h.repo.join("line.sh"), "echo \"$1\" >> \"$HOME/order\"\n").unwrap();
+    let hold = "touch \"$HOME/$1-runs\"\n\
+                for i in $(seq 1 4000); do [ ! -e \"$HOME/$1\" ] || exit 0; sleep 0.1; done\n\
+                exit 9\n";
+    std::fs::write(h.repo.join("hold.sh"), hold).unwrap();
+    let args = ["run", "--nuc", "--lane", "x", "--", "sh", "hold.sh", "go"];
+    let x = h.client("x", &args);
+    until("x runs", &|| h.path("home-nuc/go-runs").exists());
+    x
+}
+
+/// ⟨TLS-529⟩ Where there is one place, a `--short` run goes before the long ones, in order of arrival
+/// within each kind, and the run that has started goes on to its end. A long run that three short ones
+/// passed is next, and so is a second one: no short run goes between them. A short run that came
+/// before a long one has not passed it.
+#[test]
+fn short_runs_go_first_where_there_is_one_place() {
+    let h = Host::new();
+    let mut x = nuc_in_use(&h);
+    let mut waiting = Vec::new();
+    for lane in ["l1", "l2", "s1", "s2", "s3", "s4", "l3", "s5"] {
+        let short: &[&str] = if lane.starts_with('s') {
+            &["--short"]
+        } else {
+            &[]
+        };
+        let command = ["--lane", lane, "--", "sh", "line.sh", lane];
+        waiting.push(h.client(lane, &[&["run", "--nuc"], short, &command].concat()));
+        queued(&h, "run", lane);
+    }
+    let (_, text) = h.run(&["status", "--nuc"], &[]);
+    let line = text.split_once("for a run place: ").unwrap().1;
+    let said = |lane: &str| {
+        let rest = line.split_once(&format!("{lane} since ")).unwrap().1;
+        rest.split([',', '\n']).next().unwrap()[6..].to_string()
+    };
+    assert_eq!(
+        (said("l1").as_str(), said("s1").as_str()),
+        ("", " (short)"),
+        "{text}"
+    );
+    std::fs::write(h.path("home-nuc/go"), "").unwrap();
+    assert_eq!(x.0.wait().unwrap().code(), Some(0), "x ended by itself");
+    let order = || std::fs::read_to_string(h.path("home-nuc/order")).unwrap_or_default();
+    until("all ran", &|| order().lines().count() == waiting.len());
+    let order = order();
+    let order: Vec<_> = order.lines().collect();
+    assert_eq!(order, ["s1", "s2", "s3", "l1", "l2", "s4", "s5", "l3"]);
+}
+
+/// ⟨TLS-529⟩ With one place the `--cdo` runs follow the same rule and count the same, or a short one and a
+/// long one would each wait for the other while the place stands free. The ticket of an older copy of
+/// the script (empty) is never counted up, so it can't hold up the runs behind it.
+#[test]
+fn cdo_runs_follow_the_short_rule_too() {
+    let h = Host::new();
+    let _x = nuc_in_use(&h);
+    let ws = h.path("home-nuc/data/ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let conf = format!("cdo_ws={}\n", ws.display());
+    std::fs::write(h.path("home-nuc/work/build-host.conf"), conf).unwrap();
+    let old = h.path("home-nuc/work/locks/queue-run/00000000000000000001.old.1");
+    let ticket = std::fs::File::create(&old).unwrap();
+    ticket.lock().unwrap(); // a live waiter's
+    let mut waiting = Vec::new();
+    for (lane, flags) in [
+        ("l", &[][..]),
+        ("cl", &["--cdo"]),
+        ("cs", &["--cdo", "--short"]),
+        ("s1", &["--short"]),
+        ("s2", &["--short"]),
+        ("s3", &["--short"]),
+    ] {
+        let command = ["--lane", lane, "--", "sh", "line.sh", lane];
+        waiting.push(h.client(lane, &[&["run", "--nuc"], flags, &command].concat()));
+        queued(&h, "run", lane);
+    }
+    std::fs::write(h.path("home-nuc/go"), "").unwrap();
+    let order = || std::fs::read_to_string(h.path("home-nuc/order")).unwrap_or_default();
+    until("all ran", &|| order().lines().count() == waiting.len());
+    assert_eq!(order(), "cs\ns1\ns2\nl\ncl\ns3\n");
+    let old = std::fs::read_to_string(old).unwrap();
+    assert_eq!(old, "", "nothing written into an older copy's ticket");
+}
+
+/// ⟨TLS-529⟩ A lane's short run does not go before the lane's own earlier run (they share a worktree),
+/// only before other lanes'.
+#[test]
+fn a_short_run_waits_for_its_own_lane() {
+    let h = Host::new();
+    let _x = nuc_in_use(&h);
+    let ask = |name: &str, lane: &str, short: &[&str]| {
+        let command = ["--lane", lane, "--", "sh", "line.sh", name];
+        h.client(name, &[&["run", "--nuc"], short, &command].concat())
+    };
+    let _first = ask("a-long", "a", &[]);
+    queued(&h, "run", "a");
+    let _own = ask("a-short", "a", &["--short"]);
+    queued(&h, "lane-a", "a");
+    let _other = ask("b-short", "b", &["--short"]);
+    queued(&h, "run", "b");
+    std::fs::write(h.path("home-nuc/go"), "").unwrap();
+    let order = || std::fs::read_to_string(h.path("home-nuc/order")).unwrap_or_default();
+    until("all three ran", &|| order().lines().count() == 3);
+    assert_eq!(order(), "b-short\na-long\na-short\n");
+}
+
+/// ⟨TLS-529⟩ A long run that gives up and asks again in time keeps the count of the short runs that
+/// passed it, as it keeps its place. A short run that has the place and no memory gives it up soon.
+#[test]
+fn a_passed_run_keeps_its_count() {
+    let h = Host::new();
+    let _x = nuc_in_use(&h);
+    let mut cmd = h.cmd(
+        &["run", "--nuc", "--lane", "l", "--", "sh", "line.sh", "l"],
+        &[("ALSEM_BUILD_HOST_WAIT_S", "50")],
+    );
+    let mut l = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    queued(&h, "run", "l");
+    let hold = ["--", "sh", "hold.sh", "go2"];
+    let _s = h.client(
+        "s",
+        &[&["run", "--nuc", "--short", "--lane", "s"][..], &hold].concat(),
+    );
+    queued(&h, "run", "s");
+    std::fs::write(h.path("home-nuc/go"), "").unwrap();
+    until("the short run went first", &|| {
+        h.path("home-nuc/go2-runs").exists()
+    });
+    let passed = || {
+        let (_, text) = h.run(&["status", "--nuc"], &[]);
+        assert!(text.contains(" (passed 1 of 3)"), "{text}");
+    };
+    passed();
+    assert_eq!(l.0.wait().unwrap().code(), Some(75), "l gave up");
+    let _l = h.client(
+        "l",
+        &["run", "--nuc", "--lane", "l", "--", "sh", "line.sh", "l"],
+    );
+    queued(&h, "run", "l");
+    passed();
+}
+
+/// ⟨TLS-529⟩ A `--short` run that goes on past its time ends with all its processes and an exit of its own, 79,
+/// on every host and under `--any`, and starts nowhere else. The time it waits for its place doesn't
+/// count, and a run without the flag has no limit. With the place in hand and no memory it gives up
+/// soon, and keeps its turn in the line.
+#[test]
+fn a_short_run_has_five_minutes() {
+    let h = Host::new();
+    let mut x = nuc_in_use(&h);
+    let env = [("ALSEM_BUILD_HOST_SHORT_S", "4")];
+    let args = ["run", "--nuc", "--short", "--lane", "w", "--", "true"];
+    let mut cmd = h.cmd(&args, &env);
+    let mut w = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    queued(&h, "run", "w");
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    std::fs::write(h.path("home-nuc/go"), "").unwrap();
+    assert_eq!(x.0.wait().unwrap().code(), Some(0));
+    assert_eq!(w.0.wait().unwrap().code(), Some(0), "waiting is free");
+
+    let (code, text) = h.run(&["run", "--nuc", "--", "sleep", "9"], &env);
+    assert_eq!(code, Some(0), "no flag, no limit: {text}");
+    std::fs::write(
+        h.repo.join("long.sh"),
+        "echo run >> \"$STUB_DIR/long-runs\"\nsleep 300 & echo $! > \"$STUB_DIR/child\"; wait\n",
+    )
+    .unwrap();
+    for (n, host) in [&["--nuc"][..], &["--any"], &[]].into_iter().enumerate() {
+        let args = [&["run", "--short"], host, &["--", "sh", "long.sh"]].concat();
+        let (code, text) = h.run(&args, &env);
+        assert_eq!(code, Some(79), "{host:?}: {text}");
+        assert!(text.contains("run it again without --short"), "{text}");
+        let runs = std::fs::read_to_string(h.path("long-runs")).unwrap();
+        assert_eq!(runs.lines().count(), n + 1, "{host:?} started once");
+        let pid = std::fs::read_to_string(h.path("child")).unwrap();
+        let gone = || !Path::new("/proc").join(pid.trim()).exists();
+        until("the command's own child ended", &gone);
+    }
+
+    std::fs::write(h.path("mem-gb"), "2").unwrap();
+    let env = [
+        ("ALSEM_BUILD_HOST_MEM_MIN_GB", "6"),
+        ("ALSEM_BUILD_HOST_SHORT_S", "10"),
+        ("ALSEM_BUILD_HOST_WAIT_S", "300"),
+    ];
+    let began = std::time::Instant::now();
+    let (code, text) = h.run(&["run", "--nuc", "--short", "--", "true"], &env);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("only 2 GB available after "), "{text}");
+    assert!(began.elapsed().as_secs() < 100, "it kept the place: {text}");
+    // It asks again in time: its old place in the line, before a short run that came in between.
+    let _place = h.hold("home-nuc", "build0.lock");
+    let wait = |lane: &str| {
+        let args = ["run", "--nuc", "--short", "--lane", lane, "--", "true"];
+        let run = h.client(lane, &args);
+        queued(&h, "run", lane);
+        run
+    };
+    let _waiting = [wait("between"), wait("repo")];
+    let line = std::fs::read_dir(h.path("home-nuc/work/locks/queue-run")).unwrap();
+    let mut line: Vec<_> = line
+        .map(|t| t.unwrap().file_name().into_string().unwrap())
+        .collect();
+    line.sort();
+    assert!(line[0].contains(".repo."), "{line:?}");
 }
 
 /// ⟨TLS-487⟩ `--nuc` runs on the NUC or not at all, under the rules of `--any`. `--cdo --nuc` is a

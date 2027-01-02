@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # cdo-slot-guard: none skip=build,cdo,scripts,dynamic reason=it runs its command on server1 or the NUC over ssh, never here: in this container it only snapshots the tree (git), asks cdo-speed --revision-grammar for the grammar commit, and pushes and streams over ssh
-# test-hooks: ALSEM_BUILD_HOST_WAIT_S ALSEM_BUILD_HOST_MEM_MIN_GB ALSEM_BUILD_HOST_OUT ALSEM_BUILD_HOST_SILENCE_S
+# test-hooks: ALSEM_BUILD_HOST_WAIT_S ALSEM_BUILD_HOST_MEM_MIN_GB ALSEM_BUILD_HOST_OUT ALSEM_BUILD_HOST_SILENCE_S ALSEM_BUILD_HOST_SHORT_S
 #
 # scripts/build-host: server1 as a second, UNTIMED build host for the lanes (TLS-414).
 #
 #   scripts/build-host status [--nuc | --workstation]
-#   scripts/build-host run [--any | --nuc | --workstation | --cdo [--nuc | --workstation]] [--lane <name>] [--fetch <path>]... -- <command> [args...]
+#   scripts/build-host run [--any | --nuc | --workstation | --cdo [--nuc | --workstation]] [--short] [--lane <name>] [--fetch <path>]... -- <command> [args...]
 #   scripts/build-host stop <run>
 #   scripts/build-host goldens <store>
 #
@@ -124,6 +124,17 @@
 # run too, gives up its place (75). A push under way, and a run that has started, go on to their end,
 # --fetch files included. Only `stop` still connects, as it takes one of our own runs off the host.
 #
+# ⟨TLS-529⟩ `--short`: the caller promises that the command takes less than 5 minutes, and that cutting it
+# off does no harm. 5 minutes after its start the run is ended with all its processes: exit 79, no result;
+# then run it again without --short. In return, on a host with ONE run place (the NUC, the workstation) it
+# goes before the long runs there. A long run is passed at most 3 times, so by about 15 minutes: after that
+# it is next, and no short run goes before it. Within the short runs, and within the long ones, the order of
+# arrival holds; a run that has started is never ended for another one; and a lane's runs still go one
+# after the other. A run that gives up and comes back in time keeps its count as it keeps its place, but a
+# short run that starts while it is away is not counted. With the place in hand a short run waits a minute at
+# most for memory. server1, with two places, keeps its order and its wait for memory; the 5 minutes hold there
+# too. While server1 is open, `--any` takes the NUC only if nobody waits there, so --short gains it nothing.
+#
 # ⟨TLS-507⟩ `run` tells kraken's board when it waits on a host, when the host started it and when it
 # ended (scripts/board). A run that ends before it waited anywhere says nothing.
 #
@@ -166,17 +177,21 @@ out_root="${ALSEM_BUILD_HOST_OUT:-$keys/runs}"
 lanes="$(dirname "$out_root")/lanes"
 wait_s="${ALSEM_BUILD_HOST_WAIT_S:-1800}"
 silence_s="${ALSEM_BUILD_HOST_SILENCE_S:-120}"
+# ⟨TLS-529⟩ How long a --short run may take: the hook can only make it less.
+short_s="${ALSEM_BUILD_HOST_SHORT_S:-300}"
+[[ "$short_s" =~ ^[1-9][0-9]?$ ]] || short_s=300
 
 usage() {
     echo "usage: scripts/build-host status [--nuc | --workstation]" >&2
-    echo "       scripts/build-host run [--any | --nuc | --workstation | --cdo [--nuc | --workstation]] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
+    echo "       scripts/build-host run [--any | --nuc | --workstation | --cdo [--nuc | --workstation]] [--short] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
+    echo "       (--short: goes before long runs where there is one place, and is ended after 5 minutes: only for a command whose cut-off does no harm)" >&2
     echo "       (--cdo --workstation: one engine process at a time, no cdo-gate, no tests)" >&2
     echo "       (--workstation: 2 build jobs unless the command sets CARGO_BUILD_JOBS; build large test programs in separate cargo calls)" >&2
     echo "       scripts/build-host stop <run>" >&2
     echo "       scripts/build-host goldens <store>" >&2
     echo "exit of run: the command's own; 75 nothing ran; 77 stopped; 74 the command passed, but a --fetch file did" >&2
     echo "       not arrive whole (a path the command never made is only named, and is no 74); 78 ended on the" >&2
-    echo "       workstation for want of memory: no result" >&2
+    echo "       workstation for want of memory: no result; 79 a --short run ended after its 5 minutes: no result" >&2
     exit 2
 }
 say() { echo "build-host: $*" >&2; }
@@ -244,13 +259,17 @@ cdo_ready() {
     return 1
 }
 queue() {
-    local t n list=""
+    local t n kind passed list=""
     # It goes before the tickets for a place.
     [ "$1" = run ] && cdo_ready && list="the first cdo run"
     for t in "locks/queue-$1"/*; do
         waits "$t" || continue
+        kind="" passed=0
+        read -r kind passed 2>/dev/null <"$t"
         t=${t##*/} n=${t%.*} # <arrival>.<lane>
         list+="${list:+, }${n#*.} since $(date -u -d "@$((10#${n%%.*} / 1000000000))" +%H:%MZ)"
+        [ "$kind" != short ] || list+=" (short)"
+        [ "${passed:-0}" = 0 ] || list+=" (passed $passed of 3)"
     done
     echo "${list:-nobody}"
 }
@@ -388,8 +407,8 @@ if [ "$1" = goldens ]; then
     exit
 fi
 shift
-lane=$1 sha=$2 gsha=$3 cdo=$4 mem=$5 wait_s=$6 run=$7 silence_s=$8 places=$9 floor=${10} nfetch=${11}
-shift 11
+lane=$1 sha=$2 gsha=$3 cdo=$4 mem=$5 wait_s=$6 run=$7 silence_s=$8 places=$9 floor=${10} short=${11} nfetch=${12}
+shift 12
 fetch=("${@:1:nfetch}")
 shift "$nfetch"
 # ⟨TLS-426⟩ The watcher, before any lock is taken: while the client sends its lines and this
@@ -400,7 +419,7 @@ shift "$nfetch"
 # third host filled its container once, and nothing there answered any more.
 exec 9<&0 </dev/null # a background job gets no stdin of its own
 (
-    quiet=0 step=$((silence_s < 3 ? silence_s : 3))
+    quiet=0 step=$((silence_s < 3 ? silence_s : 3)) since=""
     while kill -0 "$$" 2>/dev/null; do
         if read -r -t "$step" _; then
             quiet=0
@@ -411,6 +430,14 @@ exec 9<&0 </dev/null # a background job gets no stdin of its own
             # In the background: a connection that hangs must not keep the run alive.
             printf "\nbuild-host: run %s ended: only %s GB left there, less than %s\n" "$run" "$left" "$floor" >&8 &
             break
+        fi
+        # ⟨TLS-529⟩ A --short run (short > 0) has that many seconds from its start.
+        if [ "$short" -gt 0 ] && [ -e "locks/started-$run" ]; then
+            since=${since:-$SECONDS}
+            if [ $((SECONDS - since)) -ge "$short" ]; then
+                printf "\nbuild-host: run %s ended: it ran past the %s s of --short\n" "$run" "$short" >&8 &
+                break
+            fi
         fi
     done
     trap "" TERM
@@ -451,20 +478,23 @@ began=$SECONDS deadline=$((SECONDS + wait_s))
 # one that waits for the CDO slot stops no plain run. Copies from before TLS-486, until their lanes
 # rebase: a --cdo run keeps the slot and locks/cdo-next.lock while it waits for a place, so it gets
 # the next one; a plain run does not ask `cdo_ready` and may go first.
-ticket="" joined="" came=0
+ticket="" joined="" came=0 kind=long
+[ "$short" = 0 ] || kind=short
 # Take a ticket. A lane that gave up less than two minutes ago (`late`) gets its old place back:
-# one minute to ask again, one for its pushes.
+# one minute to ask again, one for its pushes. ⟨TLS-529⟩ The ticket says `short` or `long`, and how many
+# short runs have passed it.
 enqueue() {
-    local from at
+    local from at n passed=0
     joined=$1 came=$(date +%s%N)
     mkdir -p "locks/queue-$1"
-    if read -r from at 2>/dev/null <"locks/left-$1-$who" && [ $((came - at)) -lt 120000000000 ]; then
-        came=$from
+    if read -r from at n 2>/dev/null <"locks/left-$1-$who" && [ $((came - at)) -lt 120000000000 ]; then
+        came=$from passed=${n:-0}
     fi
     rm -f "locks/left-$1-$who"
     ticket="locks/queue-$1/$(printf "%020d" "$came").$lane.$$"
     # Locked before it is seen, so nobody takes it for a dead one.
-    exec 3>"locks/ticket.$$" && flock -n 3 && mv "locks/ticket.$$" "$ticket" || fail "cannot take a ticket"
+    exec 3>"locks/ticket.$$" && flock -n 3 && echo "$kind $passed" >&3 && mv "locks/ticket.$$" "$ticket" \
+        || fail "cannot take a ticket"
 }
 # No live waiter came before me. Tickets of dead ones go.
 turn() {
@@ -475,9 +505,52 @@ turn() {
         rm -f "$t"
     done
 }
+# ⟨TLS-529⟩ With one place: is it my turn? First a long run that was passed 3 times, then the first short
+# one, then the first long one.
+chosen() {
+    local t k n first="" quick=""
+    for t in locks/queue-run/*; do
+        [ "$t" = "$ticket" ] || waits "$t" || { rm -f "$t"; continue; }
+        k="" n=0
+        read -r k n 2>/dev/null <"$t"
+        if [ "$k" = short ]; then
+            quick=${quick:-$t}
+        elif [ "${n:-0}" -ge 3 ]; then
+            quick=$t
+            break
+        else
+            first=${first:-$t}
+        fi
+    done
+    [ "${quick:-$first}" = "$ticket" ]
+}
+# This short run has the place: count it on the long runs that came before it. Under cdo-next, as `chosen`.
+passes() {
+    local t k n
+    for t in locks/queue-run/*; do
+        [ "$t" != "$ticket" ] || return 0
+        k="" n=0
+        read -r k n 2>/dev/null <"$t"
+        # An empty ticket is that of an older copy of this script: it goes only when it is first, so a count
+        # would let it block the place.
+        [ "$k" != long ] || ! waits "$t" || echo "long $((${n:-0} + 1))" 1<>"$t"
+    done
+}
+# One rule for every run of this line, --cdo or not: two rules could each name another run, and the place stand free.
+mine() { if [ "$places" = 1 ]; then chosen; else turn; fi; }
+# The ticket goes; its count stays known, for `late`.
+count=0
+drop_ticket() {
+    [ ! -e "$ticket" ] || read -r _ count 2>/dev/null <"$ticket"
+    rm -f "$ticket"
+}
 # Served: the ticket goes, and the lock names its holder.
-served() { rm -f "$ticket"; exec 3>&-; echo "$$ $lane since $(date -u +%H:%MZ)" >"locks/$1.by"; }
-late() { rm -f "$ticket"; echo "$came $(date +%s%N)" >"locks/left-$joined-$who"; fail "$@"; }
+served() { drop_ticket; exec 3>&-; echo "$$ $lane since $(date -u +%H:%MZ)" >"locks/$1.by"; }
+late() {
+    drop_ticket
+    echo "$came $(date +%s%N) $count" >"locks/left-$joined-$who"
+    fail "$@"
+}
 # ⟨TLS-492⟩ The runs of one lane have a line of their own: without it a new run passed one that waited.
 # Several of them wait here, so a place is kept for the same command on the same tree, not for the lane.
 # It is kept while a run waits here: one that gives up later has left this line.
@@ -507,7 +580,7 @@ try() {
     if [ "$cdo" = 1 ]; then
         busy="the line for the CDO slot"
         [ "$joined" = cdo ] || busy="every run place"
-        if turn; then
+        if mine; then
             busy="the CDO slot"
             if flock -n 6; then
                 busy="every run place"
@@ -516,8 +589,9 @@ try() {
         fi
     else
         busy="every run place"
-        turn && ! cdo_ready && place && rc=0
+        mine && { [ "$places" = 1 ] || ! cdo_ready; } && place && rc=0
     fi
+    [ "$rc" != 0 ] || [ "$places" != 1 ] || [ "$kind" = long ] || passes
     flock -u 4
     return "$rc"
 }
@@ -534,6 +608,10 @@ done
 [ "$cdo" = 0 ] || served cdo.lock
 served "$got"
 exec 4>&-
+# ⟨TLS-529⟩ With one place a short run has gone before others, so it does not keep the place while it waits for memory.
+if [ "$places" = 1 ] && [ "$kind" = short ] && [ $((SECONDS + short / 5)) -lt "$deadline" ]; then
+    deadline=$((SECONDS + short / 5)) wait_s=$((SECONDS + short / 5 - began))
+fi
 until [ "$(avail)" -ge "$mem" ]; do
     [ "$SECONDS" -lt "$deadline" ] || late "only $(avail) GB available after ${wait_s} s, $mem GB needed"
     sleep 5
@@ -592,6 +670,7 @@ rc=0
 # A process the command leaves behind holds no run or CDO slot, but keeps its lane (fd 5):
 # the next run of the lane would move the worktree under it.
 taskset -c "0-$hi" "$@" </dev/null 6>&- 7>&- || rc=$?
+[ "$kind" = long ] || rm -f "$w/locks/started-$run" # the time of --short is for the command, not for this copy
 # The --fetch paths, staged while the lane lock still holds the worktree still; each must
 # resolve inside it (a symlink out of it is refused).
 s=$w/runs/$run
@@ -695,11 +774,12 @@ run) shift ;;
 *) usage ;;
 esac
 
-cdo=0 any=0 only="" lane="" fetch=()
+cdo=0 any=0 only="" short=0 lane="" fetch=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --cdo) cdo=1 ;;
     --any) any=1 ;;
+    --short) short=$short_s ;;
     --nuc | --workstation) [[ -z "$only" || "$only" = "${1#--}" ]] || usage; only=${1#--} ;;
     --lane) [[ $# -ge 2 ]] || usage; lane=$2; shift ;;
     --fetch) [[ $# -ge 2 ]] || usage; fetch+=("$2"); shift ;;
@@ -859,10 +939,14 @@ attempt() {
     send "$commit" || return 1
     board_waits
     remote_call run "$lane" "$commit" "$gsha" "$cdo" "$mem" "$wait" "$run" "$silence_s" "$places" "$floor" \
-        "${#fetch[@]}" "${fetch[@]}" "$@" 2>&1 < <(exec 2>/dev/null 9>&-; beats) | tee -a "$out/log" | shown
+        "$short" "${#fetch[@]}" "${fetch[@]}" "$@" 2>&1 < <(exec 2>/dev/null 9>&-; beats) | tee -a "$out/log" | shown
     st=("${PIPESTATUS[@]}")
     src=${st[0]}
     ((st[1] == 0)) || { say "could not keep the run's log in $out/log (tee exit ${st[1]}); exit unknown"; exit 75; }
+    if grep -q "^build-host: run $run ended: it ran past " "$out/log"; then
+        say "the command took longer than --short allows, so this run was ended: no result, neither a pass nor a failure; run it again without --short"
+        exit 79
+    fi
     # ⟨TLS-504⟩ Whatever its last line says: a run ended for want of memory has no result.
     if grep -q "^build-host: run $run ended: " "$out/log"; then
         say "$label ran short of memory, so this run was ended there: no result, neither a pass nor a failure"

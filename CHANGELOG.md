@@ -2568,6 +2568,14 @@ All of these are in 3.1.0 too.
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
 
+### Added (TLS-529: short runs go first on a build host with one run place)
+
+- `scripts/build-host run --short` promises a command of less than 5 minutes that may be cut off without harm. On a host
+  with one run place it goes before the long runs that wait there. A long run is passed at most 3 times, then it is next.
+  Nothing that runs is stopped for another run, and a lane's own runs still go one after the other.
+- `build-host` holds the run to its promise: after 5 minutes it ends it with all its processes, exit 79, no result.
+- `scripts/build-host status` says which waiting runs are short, and how often a long one was passed.
+
 ### Fixed (TLS-528: a `cdo-gate` run stopped before its test build cost the next run a full build)
 
 - The note "a build runs here" (TLS-524, below) lay in the test build's folder from the check of that folder on, so also
