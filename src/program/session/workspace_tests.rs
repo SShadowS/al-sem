@@ -1640,6 +1640,25 @@ fn a_second_object_of_a_bases_name_follows_the_package(mode: MemoryMode) {
     }
 }
 
+/// ENG-1279: an edit inside a body opens a page that its properties close, and closes it again.
+///
+/// DISCRIMINATION: `editable_setters` left out of the page's hash (`classify.rs`) fails.
+fn a_body_edit_opens_a_read_only_page(mode: MemoryMode) {
+    let page = "page 50171 \"Mill Card\"\n{\n    SourceTable = \"Mill Grain\";\n    Editable = false;\n    trigger OnOpenPage()\n    begin\n        CurrPage.Editable := false;\n    end;\n}\n";
+    let table = "table 50170 \"Mill Grain\"\n{\n    fields { field(1; K; Integer) { } }\n}\n";
+    let ws = Ws::new(&[("Grain.Table.al", table), ("Card.Page.al", page)]);
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    for (from, to) in [
+        ("false;\n    end", "true;\n    end"),
+        ("true;\n    end", "false;\n    end"),
+    ] {
+        ws.edit("Card.Page.al", from, to);
+        let r = refresh_and_compare(&mut s, &ws, to);
+        assert_eq!(r.class, ChangeClass::Declaration, "{to}");
+    }
+}
+
 /// ENG-1344: `ObsoleteState` and `Access` alone say which of two tables of a name the other files
 /// mean. Those files don't change.
 ///
@@ -3976,6 +3995,7 @@ in_both_modes!(
     extension_added_and_removed,
     name_collision_introduced_and_removed,
     a_second_object_of_a_bases_name_follows_the_package,
+    a_body_edit_opens_a_read_only_page,
     a_hidden_table_of_a_shared_name_follows_the_property,
     a_run_by_namespace_follows_a_package_that_goes_and_comes,
     a_shared_base_name_in_a_dependency_keeps_its_record,

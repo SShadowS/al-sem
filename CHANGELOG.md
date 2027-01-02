@@ -367,6 +367,17 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Changed (ENG-1279: `impact` no longer follows a caller again over a way that is no better)
+
+- `impact` followed a caller again for every other way to it, also when a way at least as good had been followed before:
+  as certain, no further away, and through no page, rule or configuration that the other way does without. It leaves
+  such a way out now. A way over an event and one without are still both followed. The callers, the entries and their
+  counts stay as they were; only a search that stopped at its state budget may now finish and find more. The figures
+  about the search itself get smaller (`states`, `maxHops`, `perRootStates`, `unionStates`).
+- The fix for read-only pages (ENG-1279, below) makes the search longer. Asked for many routines at once, `impact` needs
+  about x0.95 of the instructions that it needed with that fix alone, so the two together cost no more than before
+  (one-shot command, IR cache off).
+
 ### Fixed (ENG-1370: a policy rule on `capability.via` saw only one way to an effect)
 
 - `capability.via` is the first step that a procedure takes towards an effect: `self` (it does it itself), `call`,
@@ -497,6 +508,32 @@ line says so where it was not asked, or where it answered right.
   `except: { write.field: '"Heat Now"' }` did nothing before; now it takes the writes to `Heat Now` out. And
   `not: { capability.resource.table.name: '"Kiln"' }` now leaves the table `Kiln` out. Under a `not` in `except` it is the
   other way round: a finding can come.
+
+### Fixed (ENG-1279: a read-only page that code opens with `CurrPage.Editable := true`)
+
+- `impact`, `tests` and `explain` left out a page with `Editable = false` as a way to insert, change or rename a record,
+  also where code makes the page editable with an assignment: `CurrPage.Editable := true`, or `P.Editable := x` on a page
+  variable. Only the call `CurrPage.Editable(true)` was read. Such a page is now named as one that may be read-only at
+  runtime, as with the call. In Microsoft's Base Application these are `Opportunity List`, `Time Sheet List` and
+  `Config. Packages`. A fourth, `Job Planning Archive Lines`, is opened the same way, but its table has no trigger that
+  it could reach. `prove ... callers-have-pending-writes` could say `no` for the same reason; it says `unknown` now.
+  3.1.0 has the fault too. `alsem graph` has the links of these pages too, marked as possible (`OverApprox`). In
+  Microsoft's Base Application that is 14 more links and none fewer. Its schema is unchanged.
+- Where one object declares a variable of the same name for two pages, only the first page counted as made editable. Both
+  do now, as do both pages of a part whose page an `#if` within the page's layout chooses. In an extension, a variable of
+  the base page counts too where another procedure uses its name for something else.
+- Where an `#if` changes the header of the procedure that sets `Editable`, or the variable that stands before it, the name
+  can mean something else in another build. Any page may be the one it opens then.
+- Where a file could not be read whole (a parse error, or an object header that `#if` cuts), the code that was lost may
+  open any page. `impact`, `tests` and `explain` could leave such a page out, in 3.1.0 too. Now one such file, also in a
+  dependency, is enough: none of them leaves out a page because of `Editable = false` alone. `explain` marks it
+  `(may be read-only at runtime)`, `impact` and `tests` give it as a candidate. `InsertAllowed`, `ModifyAllowed` and
+  `DeleteAllowed = false` still count.
+- **An answer can also become firmer.** `P.Editable(false)` counted as a call that may make the page editable. A plain
+  `false` no longer does, by call or by assignment. So a page with `Editable = false` that code only ever sets to `false`
+  goes from the lists of `impact`, `tests` and `explain`, and `callers-have-pending-writes` can say `no` where it said
+  `unknown`. A page that its own properties leave open stays open, whatever one caller sets. And `this.P.Editable(true)`
+  or `P[1].Editable(true)` counted for every page; now it counts for the page that `P` is declared with.
 
 ### Fixed (ENG-1344, ENG-1044: the editor kept an old call after an edit in another file)
 

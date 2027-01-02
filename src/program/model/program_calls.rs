@@ -1013,7 +1013,7 @@ fn attach_program_calls_with(
     // sited graph's page lifecycle reads the same function).
     let page_ui_blocked = {
         let graph = program.body().ctx.graph();
-        crate::program::page_ui::page_ui_blocks(graph)
+        crate::program::page_ui::page_ui_blocks(graph, !events.graph.lost_code.files.is_empty())
             .into_iter()
             .map(|(id, b)| (crate::program::model::model_object_id(graph, &id), b))
             .collect()

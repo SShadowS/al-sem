@@ -55,6 +55,10 @@ pub(crate) struct Seen {
     pub(crate) candidates: usize,
     pub(crate) ancestor_nearest: usize,
     pub(crate) full_ancestor_lists: usize,
+    /// The roots whose walk left a covered state out.
+    pub(crate) skipping: usize,
+    /// Of them, those that the state budget stops without the skip and not with it.
+    pub(crate) whole_again: usize,
 }
 
 /// The nearest-ancestor list as `root_row` prints it.
@@ -98,6 +102,31 @@ pub(crate) fn assert_rows_equal(
             g,
             m.ancestors[k].iter().map(|&(n, _, hops)| (n, Some(hops))),
         );
+        // ENG-1279: a walk that skips covered states gives the row of one that doesn't, but for the walk's own counts.
+        // (Publishers equally far away may change places elsewhere: a covered arrival is told of after its level.)
+        // DISCRIMINATION: `WalkState::covers` without its `ext` part changes `byRelation`.
+        if opts.skip_covered {
+            let each = WalkOptions {
+                skip_covered: false,
+                ..*opts
+            };
+            let mut up = Up::new(g, keep, lanes, &shared);
+            walk_multi(g, lanes, &each, &mut scratch, &mut up);
+            let mut all = summary(&up, g, captions);
+            let hops = |n| up.best.get(n).map(|b| b.hops);
+            all["nearestAncestors"] = ancestors_json(g, up.ancestors.iter().map(|n| (*n, hops(n))));
+            assert!(want["states"].as_u64() <= all["states"].as_u64());
+            seen.skipping += usize::from(want["states"] != all["states"]);
+            if all["limited"].is_null() {
+                for count in ["states", "maxHops"] {
+                    all[count] = want[count].clone();
+                }
+                assert_eq!(want, all, "root {k} {lanes:?}: with and without the skip");
+            } else {
+                // The state budget may stop the longer walk alone, never the shorter one alone.
+                seen.whole_again += usize::from(want["limited"].is_null());
+            }
+        }
         let (want_s, got_s) = (want.to_string(), got.to_string());
         if want_s != got_s {
             let key = want
@@ -147,6 +176,15 @@ pub(crate) fn assert_rows_equal(
             .filter(|(_, v)| !v.is_null() && v.get("entry").is_none())
             .count();
         seen.full_ancestor_lists += usize::from(up.ancestors.len() == keep.ancestors);
+    }
+    // And as `walk_options` asks for it.
+    if !opts.skip_covered {
+        let skipping = WalkOptions {
+            skip_covered: true,
+            ..*opts
+        };
+        let s = assert_rows_equal(g, roots, &skipping, keep, captions);
+        (seen.skipping, seen.whole_again) = (s.skipping, s.whole_again);
     }
     seen
 }
@@ -276,8 +314,13 @@ fn multi_rows_equal_the_per_root_visitor() {
             total.open_only_firsts += s.open_only_firsts;
             total.ancestor_nearest += s.ancestor_nearest;
             total.full_ancestor_lists += s.full_ancestor_lists;
+            total.whole_again += s.whole_again;
         }
     }
+    assert!(
+        total.whole_again > 0,
+        "precondition: a root that only the skip keeps within the budget"
+    );
     assert!(
         total.roots > 64,
         "precondition: more than one word of roots"

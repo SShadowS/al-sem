@@ -107,7 +107,7 @@ pub trait MultiSink {
 pub struct MultiStats {
     /// Per logical root, what its own walk would report.
     pub roots: Vec<WalkStats>,
-    /// The distinct states the walk met (over every root).
+    /// The distinct states the walk met (over every root), also those that `skip_covered` left out.
     pub states: usize,
     /// The most records one level held (the next level's, as it was built).
     pub peak_records: usize,
@@ -205,6 +205,22 @@ impl States {
         *head = slot as u32;
         self.bits.resize((slot + 1) * 2 * self.w, 0);
         slot * 2 * self.w
+    }
+
+    /// The roots with a visited state that covers `s` ([`WalkState::covers`]), into `out`.
+    fn covering(&self, s: WalkState, out: &mut [u64]) {
+        out.fill(0);
+        let mut i = self.head[s.node as usize];
+        while i != NONE {
+            let (st, prev) = self.slots[i as usize];
+            if st.covers(s) {
+                let off = i as usize * 2 * self.w;
+                for (o, b) in out.iter_mut().zip(&self.bits[off..off + self.w]) {
+                    *o |= b;
+                }
+            }
+            i = prev;
+        }
     }
 
     fn len(&self) -> usize {
@@ -464,16 +480,22 @@ pub fn multi_walk(
                         sink.action_entry(lane, n.node, n, hops + 1, &tmp);
                     }
                 }
+                if opts.skip_covered {
+                    states.covering(n, &mut tmp);
+                } else {
+                    tmp.copy_from_slice(&states.bits[off..off + w]);
+                }
                 let seen = &mut states.bits[off..off + w];
-                for (((fr, ag), u), sn) in fresh
+                for ((((fr, ag), u), sn), no) in fresh
                     .iter_mut()
                     .zip(again.iter_mut())
                     .zip(&union)
                     .zip(seen.iter_mut())
+                    .zip(&tmp)
                 {
-                    *fr = u & !*sn;
-                    *ag = u & *sn;
-                    *sn |= u;
+                    *fr = u & !no;
+                    *ag = u & no;
+                    *sn |= *fr;
                 }
                 if any(&fresh) {
                     next.push(lane, n, Some(s), Via::Site(site), &fresh);

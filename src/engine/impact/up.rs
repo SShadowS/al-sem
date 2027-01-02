@@ -1458,6 +1458,7 @@ fn walk_options<'a>(args: &UpArgs<'a>, extra: &'a HashMap<NodeIx, u16>) -> WalkO
         assume_no_dependents: args.assume_no_dependents,
         cancel: args.cancel.map(|c| c as &dyn Fn() -> bool),
         extra_entries: (!extra.is_empty()).then_some(extra),
+        skip_covered: true,
         ..WalkOptions::with_possible_calls()
     }
 }

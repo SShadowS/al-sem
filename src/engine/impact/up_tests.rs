@@ -1176,7 +1176,7 @@ fn multi_rows_equal_on_the_up_worlds() {
         super::tests::entry_world().0,
     ];
     let captions = Captions::new(HashMap::new());
-    let (mut candidates, mut ancestor_nearest) = (0, 0);
+    let (mut candidates, mut ancestor_nearest, mut skipping) = (0, 0, 0);
     for g in &graphs {
         for keep in [Keep::new(false), Keep::new(true)] {
             let s = assert_rows_equal(
@@ -1188,13 +1188,46 @@ fn multi_rows_equal_on_the_up_worlds() {
             );
             candidates += s.candidates;
             ancestor_nearest += s.ancestor_nearest;
+            skipping += s.skipping;
         }
     }
+    assert!(skipping > 0, "precondition: a covered state is left out");
     assert!(candidates > 0, "precondition: a candidate class");
     assert!(
         ancestor_nearest > 0,
         "precondition: a nearest ancestor witness"
     );
+}
+
+/// ENG-1279: the options of the up part's own walks ask for the skip: on this file's worlds they visit fewer
+/// states in all than a walk without it, and never more, whichever node they start from.
+///
+/// DISCRIMINATION: `walk_options` without `skip_covered` fails "left out".
+#[test]
+fn the_up_parts_walks_leave_covered_states_out() {
+    let args = UpArgs {
+        roots: &[],
+        assume_no_dependents: false,
+        keep: Keep::new(false),
+        cancel: None,
+        workers: crate::engine::l5::digest_cli::ReachWorkers::new(1),
+        config_entries: &[],
+    };
+    let extra = HashMap::new();
+    let opts = walk_options(&args, &extra);
+    let (mut all, mut kept) = (0, 0);
+    for g in [navigation_world().0, hub_world().0, action_world(true).0] {
+        let shared = Shared::new(&g, &BTreeSet::new());
+        for n in 0..g.node_count() as u32 {
+            let whole = walk_up(&g, &[n], &shared).states;
+            let mut up = Up::new(&g, Keep::new(true), &[n], &shared);
+            walk_multi(&g, &[n], &opts, &mut WalkScratch::default(), &mut up);
+            assert!(up.states <= whole, "from {n}: {} of {whole}", up.states);
+            all += whole;
+            kept += up.states;
+        }
+    }
+    assert!(kept < all, "left out: {kept} of {all}");
 }
 
 /// ENG-125 pass 2: an entry reached both by code and over a hub belongs to the code
