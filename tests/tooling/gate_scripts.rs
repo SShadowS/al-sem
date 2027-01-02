@@ -19577,11 +19577,11 @@ fn locale_check_takes_its_target_from_the_objects_it_compiled() {
     );
 }
 
-/// ⟨TLS-449⟩ cdo-gate FAILS, before cargo runs, when the output phase is to run and the
-/// private CDO goldens are not all there: no store, a blob the manifest names missing, or a
-/// blob whose bytes changed; and on the real rule (this tree's manifest, the store at
-/// ALSEM_CDO_GOLDENS) too. A subset without the output phase checks no store. Breaks
-/// (/work/.al-sem/tools-notes/tls449/proofs.md): skip the check -> every refusal row fails.
+/// ⟨TLS-449, TLS-528⟩ cdo-gate FAILS, before cargo runs, when a phase that reads the private
+/// CDO goldens is to run (every one but lsp and l4) and they are not all there: no store, a
+/// blob the manifest names missing, or a blob whose bytes changed (counted, not named); and on
+/// the real rule (this tree's manifest, the store at ALSEM_CDO_GOLDENS) too. Breaks: skip the
+/// check -> every refusal row fails; only for the output phase -> the harness row.
 #[cfg(unix)]
 #[test]
 fn cdo_gate_fails_without_the_private_cdo_goldens() {
@@ -19650,22 +19650,31 @@ fn cdo_gate_fails_without_the_private_cdo_goldens() {
     };
     let s = store.path().to_str().unwrap();
     let refused = |env: &[(&str, &str)], why: &str| {
-        let (code, text) = gate("output", env);
-        assert_eq!(code, Some(1), "{why}: {text}");
-        assert!(
-            text.contains("cdo-gate: FAILED: the private CDO goldens: ") && text.contains(why),
-            "{why}: {text}"
-        );
-        assert!(!calls.exists(), "cargo ran: {text}");
+        for only in ["output", "harness", "lib", "impact"] {
+            let (code, text) = gate(only, env);
+            assert_eq!(code, Some(1), "{only}, {why}: {text}");
+            assert!(
+                text.contains("cdo-gate: FAILED: the private CDO goldens: ") && text.contains(why),
+                "{only}, {why}: {text}"
+            );
+            assert!(!text.contains("No such file"), "{only}, {why}: {text}");
+            assert!(!calls.exists(), "{only}, cargo ran: {text}");
+        }
     };
     // The stand-in store's manifest, but no store.
     // No newline after the last line: it is checked all the same.
     std::fs::write(store.path().join("manifest"), format!("{hash}  a.txt")).unwrap();
     refused(&[("CDO_GATE_TEST_GOLDENS", s)], "no private CDO goldens at");
     std::fs::create_dir(store.path().join("blobs")).unwrap();
-    refused(&[("CDO_GATE_TEST_GOLDENS", s)], "a.txt: no blob");
+    refused(
+        &[("CDO_GATE_TEST_GOLDENS", s)],
+        "of 1 blobs, 1 missing and 0 damaged in ",
+    );
     std::fs::write(store.path().join("blobs").join(&hash), "changed\n").unwrap();
-    refused(&[("CDO_GATE_TEST_GOLDENS", s)], "does not hash to its name");
+    refused(
+        &[("CDO_GATE_TEST_GOLDENS", s)],
+        "of 1 blobs, 0 missing and 1 damaged in ",
+    );
     // The real rule: this tree's manifest against an empty store.
     let empty = tempfile::tempdir().unwrap();
     std::fs::create_dir(empty.path().join("blobs")).unwrap();
@@ -19674,15 +19683,12 @@ fn cdo_gate_fails_without_the_private_cdo_goldens() {
             ("CDO_GATE_TEST_GOLDENS", ""),
             ("ALSEM_CDO_GOLDENS", empty.path().to_str().unwrap()),
         ],
-        ": no blob ",
+        " missing and 0 damaged in ",
     );
-    // A whole store passes the check; a subset without output checks none.
+    // A whole store passes the check; l4 reads none, so none is checked.
     std::fs::write(store.path().join("blobs").join(&hash), blob).unwrap();
-    for (only, env) in [
-        ("output", vec![("CDO_GATE_TEST_GOLDENS", s)]),
-        ("harness", vec![]),
-    ] {
-        let (_, text) = gate(only, &env);
+    for only in ["output", "l4"] {
+        let (_, text) = gate(only, &[("CDO_GATE_TEST_GOLDENS", s)]);
         assert!(
             !text.contains("FAILED: the private CDO goldens"),
             "{only}: {text}"

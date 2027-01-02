@@ -2726,11 +2726,13 @@ fn tmpdir_in_a_walked_folder_skips_nothing() {
 /// ⟨TLS-524⟩ In a whole run every cargo call that may build has an in-flight record in the
 /// build folder (a kill there resets it) and no test run has one (a kill there costs no
 /// build). Each long stretch without cargo is followed by a build call: lib_cdo's second half,
-/// and the impact phase after its warm-up. A phase's build that failed keeps its record.
+/// and the impact phase after its warm-up. A build that failed keeps its record. Between the
+/// folder check and the test build (seen from the gate's `od` call there; the speed build may
+/// run there alone) there is no record either.
 ///
 /// Proofs: `pass_listing` with plain `cargo` -> `-` at a listing; no `phase_fresh` in
 /// `lib_tests` or `ir_cache_phase` -> the neighbour asserts; `heal_done` after a failed
-/// call in `cargo_noted` -> the last assert.
+/// call in `cargo_noted` or a failed test build -> the last asserts; no `heal_done` after `heal_target` -> `+ od`.
 #[cfg(target_os = "linux")]
 #[test]
 fn every_build_is_noted_and_no_test_run_is() {
@@ -2746,13 +2748,27 @@ fn every_build_is_noted_and_no_test_run_is() {
         let at = at.unwrap_or_else(|| panic!("no {call}: {calls}"));
         lines[at - 1].to_owned()
     };
+    let inflight = fx.repo().join("target/cdo/.heal-inflight");
+    let bin = fx.root.join("stub/bin");
+    let od = real("od", &bin);
+    exe(
+        &bin.join("od"),
+        &format!(
+            "#!/bin/sh\nn='?'; if [ -d '{d}' ]; then n=-; [ -z \"$(ls '{d}')\" ] || n=+; fi\n\
+             echo \"$n od\" >> \"$STUB_FX/notes\"\nexec '{}' \"$@\"\n",
+            od.display(),
+            d = inflight.display()
+        ),
+    );
     fx.gate(&[], &[]).ok();
     let text = notes();
+    assert!(text.lines().any(|l| l == "- od"), "{text}");
     let (mut builds, mut runs) = (0, 0);
     for line in text.lines() {
         let build = line.contains(" --no-run ");
         assert_eq!(line.starts_with('+'), build, "{line}\n{text}");
-        if build { builds += 1 } else { runs += 1 }
+        builds += usize::from(build);
+        runs += usize::from(!build && !line.ends_with(" od"));
     }
     assert!(builds > 8 && runs > 6, "{text}");
     let lib = "test --profile cdo --no-run -p al-sem --lib";
@@ -2768,11 +2784,19 @@ fn every_build_is_noted_and_no_test_run_is() {
     let last = last.iter().rposition(|l| *l == own);
     assert!(warm.is_some() && warm < last, "{calls}");
 
-    let inflight = fx.repo().join("target/cdo/.heal-inflight");
     let left = || std::fs::read_dir(&inflight).unwrap().count();
     assert_eq!(left(), 0);
     let r = fx.gate(&["--only", "l4"], &[("STUB_FRESH_RC", "101")]);
     assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(left(), 1, "{}", r.text);
+    // The next run resets the folder for it; its own test build fails.
+    let r = fx.gate(&["--only", "l4"], &[("STUB_AT_BUILD", "exit 1")]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        r.text.contains("a build there was killed or crashed"),
+        "{}",
+        r.text
+    );
     assert_eq!(left(), 1, "{}", r.text);
 }
 
