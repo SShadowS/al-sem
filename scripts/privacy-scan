@@ -433,6 +433,10 @@ def main(argv):
     base, sha = ("", "") if texts else argv[1:]
     repo = os.getcwd()
     top = git(repo, "rev-parse", "--show-toplevel").decode().strip()
+    for name in () if texts else (base, sha):  # rev-list takes a tree and lists no commit
+        kind = git(repo, "cat-file", "-t", name).decode().strip()
+        if kind != "commit":
+            die(f"{name} is a {kind}, not a commit")
     pdir = os.path.realpath(os.environ.get("ALSEM_PRIVACY_DIR", "/work/.al-sem/privacy"))
     rtop = os.path.realpath(top)
     if pdir == rtop or pdir.startswith(rtop + os.sep):
@@ -908,6 +912,9 @@ def main(argv):
     unchecked = "" if partners else "; partner names NOT checked: partners.txt is empty"
     unchecked += "" if checkouts else "; checkout folders NOT checked: no checkout= in paths.txt"
     what = f"{len(texts)} text(s)" if texts else f"{len(commits)} commit(s)"
+    if not texts and not commits and not hits:  # a gate of master's own commit
+        print(f"privacy-scan: nothing to check ({what} from {base} to {sha}){unchecked}")
+        return 0
     if hits:
         print(f"privacy-scan: REFUSED ({len(seen)} hit(s) in {what}); nothing may be {'published' if texts else 'pushed'}{unchecked}")
         return 1

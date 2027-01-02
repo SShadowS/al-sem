@@ -711,6 +711,13 @@ line says so where it was not asked, or where it answered right.
   salt line or two, fails the test.
 - A branch whose goldens were minted before this change must rebase and mint again.
 
+### Security (TLS-527: the privacy scan takes only commits)
+
+- `scripts/privacy-scan <base> <sha>` refuses with exit 2 when either isn't a commit. Given a tree as `<sha>`, it checked
+  nothing and said "clean". The scans in `gh-gate`, `land` and `build-host` always pass commits, so this emptied none
+  of them. A scan that somebody started by hand on a tree checked nothing: pass a commit.
+- With no commit between the two it says "nothing to check" instead of "clean", still with exit 0.
+
 ### Security (TLS-523: the privacy scan is stricter)
 
 - `scripts/privacy-scan` asks one thing more of a name, on top of every rule it had: a release declares an object or

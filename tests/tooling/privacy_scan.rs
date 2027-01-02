@@ -1562,6 +1562,42 @@ fn it_refuses_what_it_cannot_judge() {
     assert!(!text.contains("Broom"), "{text}");
 }
 
+/// ⟨TLS-527⟩ git lists no commit for a tree, a file or a tag of one, so nothing would be read: refused,
+/// as base and as head. An annotated tag's own message isn't read either. Two real commits with none
+/// between them pass, but not as "clean".
+#[test]
+fn only_commits_are_scanned() {
+    let f = Fixture::new();
+    f.commit(
+        &[("a.txt", b"the Unreleased Ledger table\n")],
+        "the Unreleased Ledger table",
+    );
+    crate::git::run(&f.repo, &["tag", "-a", "-m", "t", "noted", "HEAD"]);
+    for (name, kind) in [
+        ("HEAD^{tree}", "tree"),
+        ("HEAD:a.txt", "blob"),
+        ("noted", "tag"),
+    ] {
+        for args in [[f.base.as_str(), name], [name, "HEAD"]] {
+            let (code, text) = f.run(&args, &[]);
+            assert_eq!(code, Some(2), "{args:?}: {text}");
+            let why = format!("{name} is a {kind}, not a commit; nothing may be pushed");
+            assert!(text.contains(&why), "{args:?}: {text}");
+        }
+    }
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(1), "{text}");
+    // The same commit twice, and the two in the wrong order.
+    for args in [["HEAD", "HEAD"], ["HEAD", f.base.as_str()]] {
+        let (code, text) = f.run(&args, &[]);
+        assert_eq!(code, Some(0), "{args:?}: {text}");
+        assert!(
+            text.starts_with("privacy-scan: nothing to check (0 commit(s) "),
+            "{args:?}: {text}"
+        );
+    }
+}
+
 /// With the settings unset the folders come from paths.txt, and DO_WS adds a private
 /// root: an object only DO_WS's root declares is unreleased only when DO_WS is read.
 #[test]
