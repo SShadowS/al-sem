@@ -367,6 +367,17 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Changed (ENG-1279: `impact` no longer follows a caller again over a way that is no better)
+
+- `impact` followed a caller again for every other way to it, also when a way at least as good had been followed before:
+  as certain, no further away, and through no page, rule or configuration that the other way does without. It leaves
+  such a way out now. A way over an event and one without are still both followed. The callers, the entries and their
+  counts stay as they were; only a search that stopped at its state budget may now finish and find more. The figures
+  about the search itself get smaller (`states`, `maxHops`, `perRootStates`, `unionStates`).
+- The fix for read-only pages (ENG-1279, below) makes the search longer. Asked for many routines at once, `impact` needs
+  about x0.95 of the instructions that it needed with that fix alone, so the two together cost no more than before
+  (one-shot command, IR cache off).
+
 ### Fixed (ENG-1370: a policy rule on `capability.via` saw only one way to an effect)
 
 - `capability.via` is the first step that a procedure takes towards an effect: `self` (it does it itself), `call`,
@@ -503,9 +514,11 @@ line says so where it was not asked, or where it answered right.
 - `impact`, `tests` and `explain` left out a page with `Editable = false` as a way to insert, change or rename a record,
   also where code makes the page editable with an assignment: `CurrPage.Editable := true`, or `P.Editable := x` on a page
   variable. Only the call `CurrPage.Editable(true)` was read. Such a page is now named as one that may be read-only at
-  runtime, as with the call. In Microsoft's Base Application these are `Opportunity List`, `Time Sheet List`,
-  `Job Planning Archive Lines` and `Config. Packages`. `prove ... callers-have-pending-writes` could say `no` for the
-  same reason; it says `unknown` now. 3.1.0 has the fault too.
+  runtime, as with the call. In Microsoft's Base Application these are `Opportunity List`, `Time Sheet List` and
+  `Config. Packages`. A fourth, `Job Planning Archive Lines`, is opened the same way, but its table has no trigger that
+  it could reach. `prove ... callers-have-pending-writes` could say `no` for the same reason; it says `unknown` now.
+  3.1.0 has the fault too. `alsem graph` has the links of these pages too, marked as possible (`OverApprox`). In
+  Microsoft's Base Application that is 14 more links and none fewer. Its schema is unchanged.
 - Where one object declares a variable of the same name for two pages, only the first page counted as made editable. Both
   do now, as do both pages of a part whose page an `#if` within the page's layout chooses. In an extension, a variable of
   the base page counts too where another procedure uses its name for something else.

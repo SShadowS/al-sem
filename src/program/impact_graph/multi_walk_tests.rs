@@ -165,10 +165,12 @@ pub(crate) struct Seen {
     pub(crate) page_actions: usize,
     pub(crate) universal: usize,
     pub(crate) guarded: usize,
+    /// The states that [`WalkOptions::skip_covered`] left out.
+    pub(crate) skipped: usize,
 }
 
 /// Asserts that every logical root of `roots` gets its own walk's trace and stats from one
-/// multi walk, with both `step` answers.
+/// multi walk, with both `step` answers, and the same with [`WalkOptions::skip_covered`].
 pub(crate) fn assert_traces_equal(
     g: &SitedGraph,
     roots: &[Vec<NodeIx>],
@@ -224,9 +226,66 @@ pub(crate) fn assert_traces_equal(
                     _ => {}
                 }
             }
+            if opts.skip_covered {
+                let mut all = One {
+                    ev: Vec::new(),
+                    bits,
+                };
+                let each = WalkOptions {
+                    skip_covered: false,
+                    ..*opts
+                };
+                let whole = walk_multi(g, lanes, &each, &mut scratch, &mut all);
+                // The state budget: the skip never stops a walk that got to its end without it.
+                assert!(whole.limited || !st.limited, "root {k} {lanes:?}: cut off");
+                if !whole.limited {
+                    seen.skipped += assert_only_covered_states_go(&all.ev, &one.ev);
+                }
+            }
         }
     }
+    if !opts.skip_covered {
+        let skipping = WalkOptions {
+            skip_covered: true,
+            ..*opts
+        };
+        seen.skipped = assert_traces_equal(g, roots, &skipping).skipped;
+    }
     seen
+}
+
+/// [`WalkOptions::skip_covered`]: a walk that skips reaches only states of the walk that doesn't (`all`), at the
+/// same hops, and for each one that it leaves out a state at least as good in every respect, no further away.
+/// The number left out.
+///
+/// DISCRIMINATION: `WalkState::covers` without its tier part fails "no state as good", and without its `ext` part that
+/// or "traces differ" between the single and the shared walk. Without its `guard` or event part, or with the `ext` part
+/// turned round, the traces differ.
+fn assert_only_covered_states_go(all: &[Ev], kept: &[Ev]) -> usize {
+    let states = |ev: &[Ev]| -> Vec<(WalkState, u32)> {
+        ev.iter()
+            .filter_map(|e| match e {
+                Ev::Reach(_, s, hops, ..) => Some((*s, *hops)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (all, kept) = (states(all), states(kept));
+    for k in &kept {
+        assert!(all.contains(k), "{k:?}: a state of the whole walk");
+    }
+    for (s, hops) in &all {
+        let as_good = kept.iter().any(|(k, h)| {
+            k.node == s.node
+                && k.crossed_event == s.crossed_event
+                && k.tier <= s.tier
+                && k.ext | s.ext == s.ext
+                && k.guard | s.guard == s.guard
+                && h <= hops
+        });
+        assert!(as_good, "{s:?} at {hops} hops: no state as good is left");
+    }
+    all.len() - kept.len()
 }
 
 /// The logical roots of a whole graph: every node alone, overlapping pairs (two lanes), a
@@ -265,7 +324,7 @@ fn fixture_graph(dir: &str) -> SitedGraph {
 /// in them.
 #[test]
 fn multi_walk_traces_equal_per_root_walks() {
-    let (mut rejoins, mut page_actions) = (0, 0);
+    let (mut rejoins, mut page_actions, mut skipped) = (0, 0, 0);
     for dir in [
         "tests/fixtures/test-selection-graph",
         "tests/fixtures/test-universe/App",
@@ -279,6 +338,7 @@ fn multi_walk_traces_equal_per_root_walks() {
         );
         let seen = assert_traces_equal(&g, &roots, &WalkOptions::known_calls());
         (rejoins, page_actions) = (rejoins + seen.rejoins, page_actions + seen.page_actions);
+        skipped += seen.skipped;
         let closed = WalkOptions {
             follow_open: false,
             ..WalkOptions::known_calls()
@@ -287,6 +347,7 @@ fn multi_walk_traces_equal_per_root_walks() {
     }
     assert!(rejoins > 0, "precondition: a rejoin in the traces");
     assert!(page_actions > 0, "precondition: a page-action entry");
+    assert!(skipped > 0, "covered states are left out");
 }
 
 /// The table-event guard, stated on the sites: `OnIns` raises `Sub` and `Plain` (its

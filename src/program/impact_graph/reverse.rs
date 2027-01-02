@@ -121,6 +121,17 @@ pub struct WalkState {
     pub guard: u8,
 }
 
+impl WalkState {
+    /// Whether every way on from `other` is a way on from `self` that is at least as good: the same node and event
+    /// crossing, a tier not worse, and no bit that `other` lacks. `self` covers itself.
+    pub(super) fn covers(self, other: WalkState) -> bool {
+        (self.node, self.crossed_event) == (other.node, other.crossed_event)
+            && self.tier <= other.tier
+            && self.ext & !other.ext == 0
+            && self.guard & !other.guard == 0
+    }
+}
+
 /// How a state was first reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Via {
@@ -268,7 +279,9 @@ pub trait ConeVisitor {
     /// a state first met over a call) reads the rest here. Called after `reach` has seen the
     /// state (at the end of the level after the one that found the arrival), so a visitor that
     /// orders by arrival keeps the first one first. `hops` is this arrival's (not shorter than
-    /// the first's). A walk stopped by a [`Limit`] drops the arrivals still waiting.
+    /// the first's). A walk stopped by a [`Limit`] drops the arrivals still waiting. With
+    /// [`WalkOptions::skip_covered`] also a state that is left out: `reach` never saw it, and it comes after its
+    /// level, where a walk that doesn't skip tells of it within the level.
     fn rejoin(&mut self, root: u32, s: WalkState, hops: u32, site: u32) {
         let _ = (root, s, hops, site);
     }
@@ -325,6 +338,15 @@ pub struct WalkOptions<'a> {
     pub assume_no_dependents: bool,
     /// The most states a walk keeps.
     pub state_budget: usize,
+    /// Leaves out a state that a state visited before covers ([`WalkState::covers`]): its callers are all walked
+    /// over a way at least as good. The arrival is a [`ConeVisitor::rejoin`] for a visitor that wants them. Only for
+    /// a reader
+    /// - whose `step` follows from a state every site that it follows from one the state covers, and gives it no bit
+    ///   that it doesn't give the other;
+    /// - that reads only each node's best state, in an order where a better tier or a bit less is never worse
+    ///   (`alsem tests` compares several ways of one test, so it can't);
+    /// - of few bits: the look-up tries each smaller value of `ext`.
+    pub skip_covered: bool,
     /// Polled every 4,096 states; `true` stops the walk ([`Limit::Cancelled`]).
     pub cancel: Option<&'a dyn Fn() -> bool>,
     /// Root kinds no source declares, per node (a root-kind mask): the
@@ -342,6 +364,7 @@ impl WalkOptions<'_> {
             follow_possible: false,
             assume_no_dependents: false,
             state_budget: DEFAULT_STATE_BUDGET,
+            skip_covered: false,
             cancel: None,
             extra_entries: None,
         }
@@ -449,6 +472,37 @@ impl WalkScratch {
             hash_only: true,
             ..WalkScratch::default()
         }
+    }
+
+    /// Whether a visited state covers `s` ([`WalkState::covers`]).
+    fn covered(&self, s: WalkState) -> bool {
+        (0..=s.guard).any(|guard| {
+            (0..=s.ext).any(|ext| {
+                [Tier::Local, Tier::ThroughDependency, Tier::OnlyOpen]
+                    .into_iter()
+                    .any(|tier| {
+                        let before = WalkState {
+                            tier,
+                            ext,
+                            guard,
+                            ..s
+                        };
+                        before.covers(s) && self.has(before)
+                    })
+            })
+        })
+    }
+
+    fn has(&self, s: WalkState) -> bool {
+        #[cfg(test)]
+        if self.hash_only {
+            return self.seen_ext.contains(&s);
+        }
+        if s.ext >= DENSE_EXT || s.guard != 0 {
+            return self.seen_ext.contains(&s);
+        }
+        let bit = 1u64 << ((u32::from(s.ext) * 3 + s.tier as u32) * 2 + u32::from(s.crossed_event));
+        self.seen[s.node as usize] & bit != 0
     }
 
     /// Marks `s` visited; `false` when it already was.
@@ -575,7 +629,7 @@ pub fn walk_multi(
                 if g.is_action_run(site) && scratch.action_entries.insert(n) {
                     v.entry(root, n.node, &[EntryKind::PageAction], n, hops + 1);
                 }
-                if scratch.insert(n) {
+                if !(opts.skip_covered && scratch.covered(n)) && scratch.insert(n) {
                     scratch.next.push((root, n, Some(s), Via::Site(site)));
                 } else if rejoins {
                     // ENG-128: the state is in the cone already; this way into it is not
