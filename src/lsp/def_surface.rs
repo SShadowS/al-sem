@@ -896,7 +896,7 @@ mod tests {
         };
         let report = "report 50100 R { dataset { dataitem(D; T) { column(A; F) { } trigger OnAfterGetRecord() begin end; } } }";
         let rows = [
-            ("editable", page(""), page("CurrPage.Editable(false);")),
+            ("editable", page(""), page("CurrPage.Editable(true);")),
             ("page body", page(""), page("Message('x');")),
             ("validate body", table(""), table("if F = 1 then exit;")),
             (

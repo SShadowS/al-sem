@@ -5527,6 +5527,10 @@ fn lower_stmt(
         RawKind::AssignmentStatement => {
             let target = lower_opt_field(node, FieldName::Left, ir, issues, source, depth);
             let value = lower_opt_field(node, FieldName::Right, ir, issues, source, depth);
+            // ENG-1279: the value of another build may be another one, or go on behind an `#if`.
+            if node.named_children().any(holds_preproc) {
+                ir.mark_tainted(target);
+            }
             // The `operator` field is an `assignment_operator` node: `:=`, or a
             // compound `+=` / `-=` / `*=` / `/=` that also reads the target.
             let compound = node

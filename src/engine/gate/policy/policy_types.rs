@@ -155,6 +155,8 @@ pub struct RuleRunSummary {
     pub not_judged: Vec<NotJudged>,
     /// The tables and fields it names and alsem doesn't find; the caller that holds the model fills it in.
     pub unknown: crate::engine::gate::policy::unknown_names::UnknownNames,
+    /// The part of `routines_passed` that runs something alsem didn't see.
+    pub passed_not_fully_seen: crate::engine::gate::policy::not_fully_seen::NotFullySeen,
 }
 
 impl RuleRunSummary {

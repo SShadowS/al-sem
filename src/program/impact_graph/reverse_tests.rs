@@ -78,6 +78,13 @@ fn a_node_keeps_a_state_per_tier() {
     let ps = rec.of(node(&g, &p));
     assert_eq!(ps, vec![(ps[0].0, 1)]);
     assert_eq!(ps[0].0.tier, Tier::ThroughDependency);
+    // `skip_covered` keeps both too. DISCRIMINATION: `WalkState::covers` without its tier part loses the Local one.
+    let roots = [vec![node(&g, &r)]];
+    crate::program::impact_graph::multi_walk::tests::assert_traces_equal(
+        &g,
+        &roots,
+        &WalkOptions::known_calls(),
+    );
 }
 
 /// R0-2: a dependency leaf called only from the workspace is absent from the
@@ -836,6 +843,75 @@ impl ConeVisitor for Bits {
     }
     fn step(&mut self, _: &SitedGraph, from: WalkState, site: SiteIx) -> Option<u8> {
         Some((from.ext | (1u8 << (site % 4))) & self.mask)
+    }
+}
+
+/// The bits that [`Marked`] gives a call, by its two ends; every bit of the path is kept.
+struct Marked<'a> {
+    rec: Recorder,
+    bits: &'a [(NodeIx, NodeIx, u8)],
+}
+
+impl ConeVisitor for Marked<'_> {
+    fn reach(&mut self, root: u32, s: WalkState, hops: u32, via: Via, from: Option<WalkState>) {
+        self.rec.reach(root, s, hops, via, from);
+    }
+    fn step(&mut self, g: &SitedGraph, from: WalkState, site: SiteIx) -> Option<u8> {
+        let st = &g.sites()[site as usize];
+        let own = (self.bits.iter()).find(|b| (b.0, b.1) == (st.from, st.to));
+        Some(from.ext | own.map_or(0, |b| b.2))
+    }
+}
+
+/// [`WalkOptions::skip_covered`]: `T` calls `R` directly and by way of `B`, `Up` calls `T`. What is left of `T` and
+/// `Up`, as (bits, hops), by the bits of the calls `T` -> `R` and `T` -> `B`.
+///
+/// DISCRIMINATION, each red, then green: `covers` without its `ext` part fails "neither better" (the later way with
+/// another bit is lost), with that part turned round "as good and nearer", by the number of bits "neither better".
+#[test]
+fn a_skipping_walk_keeps_every_way_that_is_better_in_some_respect() {
+    let mut w = World::default();
+    let a = w.app("W");
+    let cu = w.obj(a, ObjectKind::Codeunit, 1, "Cu", TrustTier::Workspace);
+    let [r, b, t, up] = ["R", "B", "T", "Up"].map(|n| w.rtn(&cu, n));
+    w.call(&t, &r, 1);
+    w.call(&b, &r, 2);
+    w.call(&t, &b, 3);
+    w.call(&up, &t, 4);
+    let g = sited_of(&w, a, &[]);
+    let [r, b, t, up] = [&r, &b, &t, &up].map(|x| node(&g, x));
+    for (what, direct, by_b, of_t) in [
+        ("as good and nearer", 0, 1, vec![(0, 1)]),
+        ("as good, and the same bit", 1, 1, vec![(1, 1)]),
+        ("nearer, but worse", 1, 0, vec![(1, 1), (0, 2)]),
+        ("neither better", 1, 2, vec![(1, 1), (2, 2)]),
+        ("one bit more", 1, 3, vec![(1, 1)]),
+        ("one bit less", 3, 1, vec![(3, 1), (1, 2)]),
+        ("past the dense set", 1, 9, vec![(1, 1)]),
+        (
+            "past the dense set, neither better",
+            8,
+            4,
+            vec![(8, 1), (4, 2)],
+        ),
+    ] {
+        for scratch in [WalkScratch::default, WalkScratch::hash_only] {
+            let mut v = Marked {
+                rec: Recorder::default(),
+                bits: &[(t, r, direct), (t, b, by_b)],
+            };
+            let opts = WalkOptions {
+                skip_covered: true,
+                ..WalkOptions::known_calls()
+            };
+            walk_multi(&g, &[r], &opts, &mut scratch(), &mut v);
+            let left = |n| -> Vec<(u8, u32)> {
+                (v.rec.of(n).into_iter()).map(|(s, h)| (s.ext, h)).collect()
+            };
+            assert_eq!(left(t), of_t, "{what}: T");
+            let above: Vec<(u8, u32)> = of_t.iter().map(|&(e, h)| (e, h + 1)).collect();
+            assert_eq!(left(up), above, "{what}: Up, which is walked from each");
+        }
     }
 }
 

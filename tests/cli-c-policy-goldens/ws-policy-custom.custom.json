@@ -70,7 +70,23 @@
       "routinesSkippedCoverage": 0,
       "routinesSkippedUnknown": 1,
       "routinesPassed": 6,
-      "findingsEmitted": 1
+      "findingsEmitted": 1,
+      "passedNotFullySeen": {
+        "routines": 1,
+        "reasons": [
+          {
+            "reason": "dynamic-dispatch",
+            "routines": 1
+          },
+          {
+            "reason": "object-run-unresolved",
+            "routines": 1
+          }
+        ],
+        "first": [
+          "Codeunit \"Custom Writer\"::DispatchDynamic"
+        ]
+      }
     }
   ],
   "findings": [

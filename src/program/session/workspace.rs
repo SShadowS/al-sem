@@ -992,6 +992,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         surely_shown,
         temporary_operations,
         dependencies_left_out,
+        needed_app_loaded,
         shared_bases,
     } = calls.parts();
     let platform_sites = (platform_sites.sorted(), platform_sites.all_opened());
@@ -1042,7 +1043,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Text(Box::new(move |w| {
             writeln!(
                 w,
-                "{expression_called:?}\n{surely_shown:?}\n{dependencies_left_out}"
+                "{expression_called:?}\n{surely_shown:?}\n{dependencies_left_out} {needed_app_loaded}"
             )
         })),
         Part::Text(Box::new(move |w| writeln!(w, "{shared_bases:?}"))),

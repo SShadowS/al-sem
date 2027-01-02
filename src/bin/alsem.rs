@@ -961,7 +961,8 @@ struct PolicyCheckCli {
     #[arg(long = "no-policy", default_value_t = false)]
     no_policy: bool,
 
-    /// Output format: human | json | sarif. Defaults to human.
+    /// Output format: human | json | sarif. Defaults to human. human and json say how many procedures pass
+    /// a rule although alsem didn't see everything they run (json: `passedNotFullySeen`); sarif doesn't.
     #[arg(long = "format", default_value = "human")]
     format: String,
 

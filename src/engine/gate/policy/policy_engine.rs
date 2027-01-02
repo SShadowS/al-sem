@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+use crate::engine::gate::policy::not_fully_seen::NotFullySeen;
 use crate::engine::gate::policy::policy_types::{
     NotJudged, PolicyDoc, Predicate, PredicateValue, Rule, RuleRunSummary,
 };
@@ -20,7 +21,7 @@ use crate::engine::gate::policy::predicate_evaluator::{
     Tristate, evaluate_applicability, evaluate_result,
 };
 use crate::engine::gate::policy::predicate_fields::{
-    FieldEvalContext, FieldIndexes, RuleFact, WriteFact,
+    FieldEvalContext, FieldIndexes, RuleFact, VIA_VALUES, WriteFact,
 };
 use crate::engine::gate::policy::unknown_names::UnknownNames;
 use crate::engine::l4::capability_cone::{
@@ -671,6 +672,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             errors: None,
             not_judged: Vec::new(),
             unknown: UnknownNames::default(),
+            passed_not_fully_seen: NotFullySeen::new(rule.requires.is_some()),
         };
         let coverage_gate = pick_coverage(rule, policy);
         let unknown_policy = pick_unknown(rule, policy);
@@ -802,6 +804,13 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
                 }
             } else {
                 summary.routines_passed += 1;
+                summary.passed_not_fully_seen.passed(
+                    routine,
+                    summary_for_routine.and_then(|s| s.coverage.as_ref()),
+                    rule.facts.as_deref() == Some("direct")
+                        || !a_call_may_break(rule, routine, model),
+                    || model.name_of(routine),
+                );
             }
         }
 
@@ -1005,8 +1014,28 @@ fn run_pin(
             }
         } else {
             summary.routines_passed += 1;
+            // A pin reads the writes of the procedure itself.
+            let name = || model.name_of(routine);
+            (summary.passed_not_fully_seen).passed(routine, None, true, name);
         }
     }
+}
+
+/// Whether something that `routine` runs, and not only its own body, may break `rule`. `capability.via` or
+/// `capability.origin` can rule that out.
+fn a_call_may_break(rule: &Rule, routine: &ModelRoutine, model: &PolicyModel) -> bool {
+    let steps = VIA_VALUES.iter().filter(|&&via| via != "self");
+    steps.into_iter().any(|via| {
+        let ctx = FieldEvalContext {
+            routine,
+            fact: None,
+            via: Some(via),
+            write: None,
+            rule: None,
+            indexes: &model.field_indexes,
+        };
+        evaluate_result(&rule.when, &ctx) != Tristate::False
+    })
 }
 
 const UNKNOWN_FACT: &str =

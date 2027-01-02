@@ -28,8 +28,8 @@
 //! - `Editable` can be changed at runtime: `Page.Editable([Boolean])` "gets or
 //!   sets the default editability of the page". A block that comes from
 //!   `Editable = false` alone is therefore certain only when no code in the
-//!   program may call `Editable(…)` with an argument on that page
-//!   ([`EditableSetter`]); otherwise it is a CANDIDATE: the lifecycle site
+//!   program may set it on that page, by `Editable(…)` or `Editable := …`
+//!   ([`EditableSetter`]), and no code was lost; otherwise it is a CANDIDATE: the lifecycle site
 //!   stays, and its relation is not established
 //!   ([`crate::engine::impact::up::site_bits`]).
 //! - A property with a `#if` arm that is not literal `false` (or any other
@@ -52,7 +52,7 @@
 use std::collections::{HashMap, HashSet};
 
 use al_syntax::IdentifierFoldExt;
-use al_syntax::ir::{AlFile, ExprKind, ObjectDecl, ObjectKind, RoutineDecl};
+use al_syntax::ir::{AlFile, ExprKind, Literal, ObjectDecl, ObjectKind, RoutineDecl, StmtKind};
 use serde::{Deserialize, Serialize};
 
 use crate::program::graph::ProgramGraph;
@@ -76,13 +76,15 @@ pub mod op {
     }
 }
 
-/// One code site that may change a page's editability at runtime: a call
+/// One code site that may make a page editable at runtime: a call
 /// `X.Editable(<argument>)` (the setter form; the bare getter `Editable()`
-/// changes nothing). What `X` names, as far as the file's declarations say.
+/// changes nothing) or an assignment `X.Editable := <value>`. What `X` names,
+/// as far as the file's declarations say.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EditableSetter {
     /// `CurrPage.Editable(…)` (or an unqualified `Editable(…)` in a page
-    /// file that declares no procedure of that name): the declaring page, or
+    /// file that declares no procedure of that name, and for an assignment
+    /// no variable of it): the declaring page, or
     /// for a page extension its base page.
     CurrPage,
     /// A variable or parameter declared `Page X` in the file.
@@ -108,8 +110,8 @@ pub struct PageUiDecl {
     pub modify_false: bool,
     /// `DeleteAllowed` written literally `false`.
     pub delete_false: bool,
-    /// The `Editable(…)` setter calls in this object's code (any object kind),
-    /// deduplicated, sorted by first appearance.
+    /// The `Editable` setters in this object's code (any object kind),
+    /// deduplicated: the calls by first appearance, then the assignments.
     pub editable_setters: Vec<EditableSetter>,
 }
 
@@ -180,22 +182,28 @@ impl PageUiDecl {
     }
 }
 
-/// The `Editable(<argument>)` setter calls in `file`'s code, one list per
-/// object of `file` (index-aligned with `file.objects`): a call belongs to
+/// The code of `file` that may make a page editable, `X.Editable(<argument>)`
+/// and `X.Editable := <value>` (ENG-1279), one list per object of `file`
+/// (index-aligned with `file.objects`): a setter belongs to
 /// the object whose source span holds it, and its receiver is typed from that
-/// object's declarations. A call no object's span holds (not expected) is
+/// object's declarations. One no object's span holds (not expected) is
 /// given to every object: more candidates, never a false block.
+/// A literal `false` never makes a page editable, so it is left out, unless an `#if` in the call or
+/// assignment may give another build another value.
 #[must_use]
 pub fn editable_setters(file: &AlFile) -> Vec<Vec<EditableSetter>> {
     let mut out: Vec<Vec<EditableSetter>> = vec![Vec::new(); file.objects.len()];
-    for e in file.ir.iter_exprs() {
-        let ExprKind::Call { function, args } = &e.kind else {
-            continue;
-        };
-        if args.is_empty() {
-            continue;
-        }
-        let bare = match &file.ir.expr(*function).kind {
+    // (where, the setter, its value, the node that says whether it varies by build)
+    let calls = (file.ir.iter_exprs_by_id()).filter_map(|(id, e)| match &e.kind {
+        ExprKind::Call { function, args } => Some((&e.origin, *function, *args.first()?, id)),
+        _ => None,
+    });
+    let assignments = file.ir.iter_stmts().filter_map(|s| match &s.kind {
+        StmtKind::Assignment { target, value, .. } => Some((&s.origin, *target, *value, *target)),
+        _ => None,
+    });
+    for (origin, set, value, whole) in calls.chain(assignments) {
+        let bare = match &file.ir.expr(set).kind {
             ExprKind::Identifier(n) if n.eq_fold_identifier("editable") => None,
             ExprKind::Member { object, member, .. }
                 if crate::program::body::node_util::strip_quotes(member)
@@ -205,7 +213,14 @@ pub fn editable_setters(file: &AlFile) -> Vec<Vec<EditableSetter>> {
             }
             _ => continue,
         };
-        let at = e.origin.byte().start;
+        if matches!(
+            file.ir.expr(value).kind,
+            ExprKind::Literal(Literal::Bool(false))
+        ) && !file.ir.call_is_tainted(whole)
+        {
+            continue;
+        }
+        let at = origin.byte().start;
         // Several: the copies of a split header share one body (ENG-1186).
         let mut owners: Vec<usize> = (0..file.objects.len())
             .filter(|&i| file.objects[i].origin.byte().contains(&at))
@@ -215,27 +230,68 @@ pub fn editable_setters(file: &AlFile) -> Vec<Vec<EditableSetter>> {
         }
         for i in owners {
             let obj = &file.objects[i];
-            // The routine the call is in: its parameters and locals may declare the receiver's name.
-            let routine = obj.routines.iter().find(|r| r.origin.byte().contains(&at));
-            let setter = match bare {
-                // An unqualified `Editable(…)` in a page: `CurrPage`'s,
-                // unless the object declares a procedure of that name.
-                None => (matches!(obj.kind, ObjectKind::Page | ObjectKind::PageExtension)
+            // The routine the setter is in: its parameters and locals may declare the receiver's name.
+            let mut holders = (obj.routines.iter()).filter(|r| r.origin.byte().contains(&at));
+            let routine = holders.next();
+            // What a name means is known only where the header is the same in every build, and the routine and every
+            // list of variables were read whole. Anywhere else it may be any page.
+            let names_known = holders.next().is_none()
+                && (routine.filter(|r| !r.parse_incomplete))
+                    .and_then(|r| r.body)
+                    .is_some_and(|b| {
+                        file.ir.signature_complete(b)
+                            && file.ir.locals_complete(b)
+                            && file.ir.globals_complete(b)
+                    });
+            let in_page = matches!(obj.kind, ObjectKind::Page | ObjectKind::PageExtension);
+            let setters = match bare {
+                Some(_) if !names_known => vec![EditableSetter::Unknown],
+                None if in_page && (!names_known || varies(file, obj, routine, "editable")) => {
+                    vec![EditableSetter::Unknown]
+                }
+                // An unqualified `Editable` in a page: `CurrPage`'s, unless
+                // the object declares a procedure of that name, or the
+                // assignment sets a variable (`whole` is then its target).
+                None if in_page
+                    && !(whole == set && declares(obj, routine, "editable"))
                     && !obj
                         .routines
                         .iter()
-                        .any(|r| r.name.eq_fold_identifier("editable")))
-                .then_some(EditableSetter::CurrPage),
-                Some(recv) => setter_of_receiver(file, obj, routine, recv),
+                        .any(|r| r.name.eq_fold_identifier("editable")) =>
+                {
+                    vec![EditableSetter::CurrPage]
+                }
+                None => Vec::new(),
+                Some(recv) => setters_of_receiver(file, obj, routine, recv),
             };
-            if let Some(s) = setter
-                && !out[i].contains(&s)
-            {
-                out[i].push(s);
+            for s in setters {
+                if !out[i].contains(&s) {
+                    out[i].push(s);
+                }
             }
         }
     }
     out
+}
+
+/// Whether only some of the builds that have `routine` have a local of it or a global of `obj` called `name`: in
+/// another build the name is something else.
+fn varies(file: &AlFile, obj: &ObjectDecl, routine: Option<&RoutineDecl>, name: &str) -> bool {
+    routine.is_none_or(|r| {
+        (r.locals.iter().chain(&obj.globals))
+            .filter(|v| v.name.eq_fold_identifier(name))
+            .any(|v| file.ir.var_wrappers_from(&v.origin, &r.origin).count() > 0)
+    })
+}
+
+/// Whether a global of `obj`, or a parameter, local or named return value of `routine`, is called `name`.
+fn declares(obj: &ObjectDecl, routine: Option<&RoutineDecl>, name: &str) -> bool {
+    obj.globals.iter().any(|v| v.name.eq_fold_identifier(name))
+        || routine.is_some_and(|r| {
+            r.params.iter().any(|p| p.name.eq_fold_identifier(name))
+                || r.return_name().is_some_and(|n| n.eq_fold_identifier(name))
+                || r.locals.iter().any(|v| v.name.eq_fold_identifier(name))
+        })
 }
 
 /// The name of an identifier expression, unquoted; `None` for any other shape.
@@ -280,54 +336,79 @@ fn declared_types<'f>(o: &'f ObjectDecl, name: &str) -> Vec<&'f str> {
     tys
 }
 
-/// What the receiver `recv` of an `Editable(…)` setter in object `obj`
-/// names; `None` when `obj` declares the receiver with types none of which is
-/// a page (a codeunit's own `Editable` procedure, a `TestPage`, whose
-/// `Editable()` is a getter): no page's editability changes.
-fn setter_of_receiver(
+/// What the receiver `recv` of an `Editable` setter in object `obj` may
+/// name; empty when `obj` declares the receiver with types none of which is
+/// a page (a record with a field `Editable`, a codeunit's own `Editable`
+/// procedure, a `TestPage`, whose `Editable()` is a getter): no page's
+/// editability changes. `routine`'s header is the same in every build, and every variable was read.
+fn setters_of_receiver(
     file: &AlFile,
     obj: &ObjectDecl,
     routine: Option<&RoutineDecl>,
     recv: al_syntax::ir::ExprId,
-) -> Option<EditableSetter> {
+) -> Vec<EditableSetter> {
     use crate::program::resolve::receiver::{ParsedType, classify_type_text};
-    let ident = |id: al_syntax::ir::ExprId| ident_name(file, id);
+    let of_this = |id: al_syntax::ir::ExprId| match &file.ir.expr(id).kind {
+        ExprKind::Member { object, member, .. }
+            if crate::record_ops::is_this(&file.ir, *object) =>
+        {
+            Some(crate::program::body::node_util::strip_quotes(member).replace("\"\"", "\""))
+        }
+        _ => None,
+    };
+    // An element of an array is what the array is declared of.
+    let recv = match &file.ir.expr(recv).kind {
+        ExprKind::Index { base, .. } => *base,
+        _ => recv,
+    };
+    let varies = |name: &str| varies(file, obj, routine, name);
+    // `this.X` is the object's own `X`, whatever the routine declares.
+    let routine = routine.filter(|_| of_this(recv).is_none());
+    let ident = |id: al_syntax::ir::ExprId| of_this(id).or_else(|| ident_name(file, id));
     // ENG-246: `CurrPage` is the current page only when no parameter, named return value (Fable r2 N2: alc 18.0.41
     // binds `CurrPage.X` in `procedure P() CurrPage: Page "O"` to the return value), local or global declares the name.
-    let current_page = |name: &str| {
-        name.eq_fold_identifier("currpage")
-            && !obj.globals.iter().any(|v| v.name.eq_fold_identifier(name))
-            && !routine.is_some_and(|r| {
-                r.params.iter().any(|p| p.name.eq_fold_identifier(name))
-                    || r.return_name().is_some_and(|n| n.eq_fold_identifier(name))
-                    || r.locals.iter().any(|v| v.name.eq_fold_identifier(name))
-            })
-    };
+    let current_page =
+        |name: &str| name.eq_fold_identifier("currpage") && !declares(obj, routine, name);
     if let Some(name) = ident(recv) {
+        if varies(&name) {
+            return vec![EditableSetter::Unknown];
+        }
         if current_page(&name) {
-            return Some(EditableSetter::CurrPage);
+            return vec![EditableSetter::CurrPage];
         }
-        let tys = declared_types(obj, &name);
-        if tys.is_empty() {
-            // Declared elsewhere (a base page's `protected var`): any page.
-            return Some(EditableSetter::Unknown);
+        if !declares(obj, routine, &name) {
+            return match obj.kind {
+                ObjectKind::Page | ObjectKind::PageExtension if name.eq_fold_identifier("this") => {
+                    vec![EditableSetter::CurrPage]
+                }
+                // The record the platform declares, or this object: a field or a variable is set.
+                _ if ["rec", "xrec", "this"]
+                    .iter()
+                    .any(|n| name.eq_fold_identifier(n)) =>
+                {
+                    Vec::new()
+                }
+                // Declared elsewhere (a base page's `protected var`), whatever another routine calls so: any page.
+                _ => vec![EditableSetter::Unknown],
+            };
         }
-        // The first Page-typed declaration names the page.
-        for t in &tys {
-            if let ParsedType::Object {
-                kind: ObjectKind::Page,
-                object_ref,
-            } = classify_type_text(t)
-            {
-                return Some(EditableSetter::Page(object_ref));
-            }
-        }
-        let page_like = tys.iter().any(|t| {
-            let h = t.trim_start().to_ascii_lowercase();
-            h.starts_with("page") && !h.starts_with("pageextension")
-        });
-        // A Page type the classifier did not read: any page.
-        return page_like.then_some(EditableSetter::Unknown);
+        // Every page the name is declared with: two routines may use it for two pages.
+        return declared_types(obj, &name)
+            .iter()
+            .map(|t| crate::record_ops::receiver_type_of(t))
+            .filter_map(|t| match classify_type_text(t) {
+                ParsedType::Object {
+                    kind: ObjectKind::Page,
+                    object_ref,
+                } => Some(EditableSetter::Page(object_ref)),
+                // A Page type the classifier did not read: any page.
+                _ => {
+                    let h = t.trim_start().to_ascii_lowercase();
+                    (h.starts_with("page") && !h.starts_with("pageextension"))
+                        .then_some(EditableSetter::Unknown)
+                }
+            })
+            .collect();
     }
     // `CurrPage.<part>.Page` (and `CurrPage.<part>`): the part's page.
     let part_of = |id: al_syntax::ir::ExprId| match &file.ir.expr(id).kind {
@@ -343,15 +424,15 @@ fn setter_of_receiver(
         _ => None,
     };
     if let Some(part) = part_of(recv) {
-        return Some(EditableSetter::Part(part));
+        return vec![EditableSetter::Part(part)];
     }
     if let ExprKind::Member { object, member, .. } = &file.ir.expr(recv).kind
         && crate::program::body::node_util::strip_quotes(member).eq_fold_identifier("page")
         && let Some(part) = part_of(*object)
     {
-        return Some(EditableSetter::Part(part));
+        return vec![EditableSetter::Part(part)];
     }
-    Some(EditableSetter::Unknown)
+    vec![EditableSetter::Unknown]
 }
 
 /// What a page blocks a user from doing to its source table's records
@@ -433,45 +514,52 @@ fn editable_at_runtime(graph: &ProgramGraph) -> (HashSet<ObjectNodeId>, bool) {
         for s in &o.page_ui.editable_setters {
             let target = match s {
                 EditableSetter::CurrPage => match base_page(o) {
-                    Some(p) => Some(p),
+                    Some(p) => vec![Some(p)],
                     // `CurrPage` outside a page: not a page's editability.
                     None if !matches!(o.id.kind, ObjectKind::Page | ObjectKind::PageExtension) => {
                         continue;
                     }
-                    None => None,
+                    None => vec![None],
                 },
-                EditableSetter::Page(r) => resolve(o, r),
+                EditableSetter::Page(r) => vec![resolve(o, r)],
                 EditableSetter::Part(name) => {
-                    // The part control, declared on this object (or, for a
-                    // page extension, on its base page).
-                    let on_base = base_page(o)
-                        .and_then(|b| graph.objects.iter().find(|x| x.id == b))
-                        .into_iter();
-                    std::iter::once(o)
+                    // The part controls of the name, one per `#if` arm, declared on this
+                    // object or, for a page extension, on its base page.
+                    let on_base = (base_page(o).filter(|b| *b != o.id))
+                        .and_then(|b| graph.objects.iter().find(|x| x.id == b));
+                    let parts: Vec<_> = std::iter::once(o)
                         .chain(on_base)
                         .flat_map(|x| x.page_controls.iter().map(move |c| (x, c)))
-                        .find(|(_, c)| {
+                        .filter(|(_, c)| {
                             c.name_lc.as_str() == name.as_str()
                                 && c.kind != PageControlKind::VisibleOverride
                         })
-                        .and_then(|(x, c)| resolve(x, &c.target))
+                        .map(|(x, c)| resolve(x, &c.target))
+                        .collect();
+                    if parts.is_empty() { vec![None] } else { parts }
                 }
-                EditableSetter::Unknown => None,
+                EditableSetter::Unknown => vec![None],
             };
-            match target {
-                Some(p) => {
-                    pages.insert(p);
+            for t in target {
+                match t {
+                    Some(p) => {
+                        pages.insert(p);
+                    }
+                    None => any = true,
                 }
-                None => any = true,
             }
         }
     }
     (pages, any)
 }
 
-/// Every page of `graph` that blocks something, with its blocks.
+/// Every page of `graph` that blocks something, with its blocks. Where the parser lost code of some
+/// file (`code_lost`), that code may make any page editable.
 #[must_use]
-pub fn page_ui_blocks(graph: &ProgramGraph) -> HashMap<ObjectNodeId, PageUiBlocks> {
+pub fn page_ui_blocks(
+    graph: &ProgramGraph,
+    code_lost: bool,
+) -> HashMap<ObjectNodeId, PageUiBlocks> {
     let declares =
         |d: &PageUiDecl| d.editable_false || d.insert_false || d.modify_false || d.delete_false;
     if !graph
@@ -487,7 +575,7 @@ pub fn page_ui_blocks(graph: &ProgramGraph) -> HashMap<ObjectNodeId, PageUiBlock
         .iter()
         .filter(|o| o.id.kind == ObjectKind::Page && declares(&o.page_ui))
         .map(|o| {
-            let b = PageUiBlocks::of(&o.page_ui, any || runtime.contains(&o.id));
+            let b = PageUiBlocks::of(&o.page_ui, code_lost || any || runtime.contains(&o.id));
             (o.id.clone(), b)
         })
         .filter(|(_, b)| *b != PageUiBlocks::default())
@@ -550,8 +638,8 @@ mod tests {
     begin
         CurrPage.Editable(true);
         P.Editable(true);
-        CurrPage.Lines.Page.Editable(false);
-        CurrPage.Lines.Editable(false);
+        CurrPage.Lines.Page.Editable(true);
+        CurrPage.Lines.Editable(true);
         C.Editable(true);
         if CurrPage.Editable() then;
         Undeclared.Editable(true);
@@ -576,6 +664,284 @@ mod tests {
         );
         let d = PageUiDecl::from_properties(&f.objects[0]);
         assert!(d.editable_false && d.insert_false && !d.modify_false && !d.delete_false);
+    }
+
+    /// The setters of page 50100 "Mill Page", whose code is `code` with the variables `vars`.
+    fn setters(vars: &str, code: &str) -> Vec<EditableSetter> {
+        let src = format!(
+            "page 50100 \"Mill Page\"\n{{\n    SourceTable = \"Mill Rec\";\n    trigger OnOpenPage()\n    var\n        \
+             Other: Record \"Mill Rec\";\n        {vars}\n    begin\n        {code}\n    end;\n\n    procedure Second()\n    \
+             var\n        P: Page \"Mill Two\";\n        Editable: Boolean;\n    begin\n    end;\n}}\n"
+        );
+        editable_setters(&al_syntax::parse(&src)).remove(0)
+    }
+
+    /// ENG-1279: an assignment is read as the call is; a literal `false` opens no page in either form, and a
+    /// record's own field `Editable` is no page's property.
+    ///
+    /// DISCRIMINATION: each of these breaks fails a row: no walk over the statements; `false` as an opener;
+    /// `Rec` as any page; only the first declaration of a name; an array element not looked at as its
+    /// array; the bare name without the question whether a variable has it.
+    #[test]
+    fn an_assignment_sets_editable_as_the_call_does() {
+        use EditableSetter::{CurrPage, Part, Unknown};
+        let page = |name: &str| {
+            EditableSetter::Page(ObjectRef::Name {
+                raw: name.into(),
+                normalized_lc: name.fold_identifier(),
+                namespace: None,
+            })
+        };
+        let rows: &[(&str, &str, Vec<EditableSetter>)] = &[
+            ("", "CurrPage.Editable := true;", vec![CurrPage]),
+            (
+                "",
+                "CurrPage.\"Editable\" := Other.IsEmpty();",
+                vec![CurrPage],
+            ),
+            ("", "Editable := true;", vec![CurrPage]),
+            (
+                "",
+                "CurrPage.Grain.Page.Editable := true;",
+                vec![Part("grain".into())],
+            ),
+            ("", "CurrPage.Editable := false;", vec![]),
+            ("", "CurrPage.Editable(false);", vec![]),
+            (
+                "Q: Page \"Mill One\";",
+                "Q.Editable := true;",
+                vec![page("Mill One")],
+            ),
+            // `Second` declares a `P` too, for another page.
+            (
+                "P: Page \"Mill One\";",
+                "P.Editable := true;",
+                vec![page("Mill One"), page("Mill Two")],
+            ),
+            ("", "Undeclared.Editable := true;", vec![Unknown]),
+            // Fields and variables of that name.
+            ("", "Rec.Editable := true;", vec![]),
+            ("", "xRec.Editable := true;", vec![]),
+            ("", "Other.Editable := true;", vec![]),
+            (
+                "Rows: array[2] of Record \"Mill Rec\";",
+                "Rows[1].Editable := true;",
+                vec![],
+            ),
+            ("Editable: Boolean;", "Editable := true;", vec![]),
+            // Only an assignment sets a variable.
+            ("Editable: Boolean;", "Editable(true);", vec![CurrPage]),
+            (
+                "Pages: array[2] of Page \"Mill One\";",
+                "Pages[1].Editable := true;",
+                vec![page("Mill One")],
+            ),
+            ("", "this.Editable := true;", vec![CurrPage]),
+            // A page that a call returns may be any.
+            ("", "Lent().Editable := true;", vec![Unknown]),
+            // Only the bare literal is a `false`.
+            ("", "CurrPage.Editable := (false);", vec![CurrPage]),
+            ("", "CurrPage.Editable := not true;", vec![CurrPage]),
+            // `false` in one build only.
+            (
+                "",
+                "CurrPage.Editable :=\n#if OLD\nfalse\n#else\ntrue\n#endif\n;",
+                vec![CurrPage],
+            ),
+            (
+                "",
+                "CurrPage.Editable := false\n#if OLD\nor Other.IsEmpty()\n#endif\n;",
+                vec![CurrPage],
+            ),
+            (
+                "",
+                "CurrPage.Editable(\n#if OLD\nfalse\n#else\ntrue\n#endif\n);",
+                vec![CurrPage],
+            ),
+            (
+                "",
+                "CurrPage.Editable(false\n#if OLD\nor Other.IsEmpty()\n#endif\n);",
+                vec![CurrPage],
+            ),
+        ];
+        for (vars, code, want) in rows {
+            assert_eq!(&setters(vars, code), want, "{vars} {code}");
+        }
+    }
+
+    /// ENG-1279: what a name means that the setter's own routine and the globals don't declare. An extension may
+    /// inherit it from its base, whatever another routine calls so; `this` is the object. Every name is any page where
+    /// the header differs by build or a list of variables was not read whole, and so is a name that only some builds
+    /// give a variable.
+    ///
+    /// DISCRIMINATION: take the type that another routine gives the name, and `Mill Ext` is empty; read no `this`, and
+    /// the rows with an empty list are `Unknown`. Take every `this.X` for a record, and rows that do open a page are
+    /// empty; let a routine's own variable stand for `this.X`, and `Mill Inner` is. Trust the names where the globals
+    /// were not all read, and `Mill Asks` is empty; the locals, `Mill Nests`. Trust a routine with a parse error, and
+    /// `Mill Typing` is not `Unknown`; nor is `Mill Splits` with the first of two headers trusted, nor `Mill Params`
+    /// with one of two lists of parameters. Where only some builds have the
+    /// name's variable, `Mill Local`, `Mill Global` and `Mill Lends` are empty without the look at the `#if`; with a
+    /// look at every variable instead of the name's, `Mill Others` is `Unknown`.
+    #[test]
+    fn a_name_the_setters_routine_does_not_declare() {
+        let last = |src: &str| editable_setters(&al_syntax::parse(src)).pop().unwrap();
+        let mill_page = vec![EditableSetter::Page(ObjectRef::Name {
+            raw: "Mill Page".into(),
+            normalized_lc: "mill page".into(),
+            namespace: None,
+        })];
+        let record = "var Sub: Record \"Mill Rec\";";
+        let globals = "var Sub: Page \"Mill Page\";";
+        let other = "procedure Other() var Sub: Record \"Mill Rec\"; begin end;";
+        let go = |code: &str| format!("procedure Go() begin {code} end;");
+        let set = go("Sub.Editable := true;");
+        let rows = [
+            (
+                format!(
+                    "pageextension 50101 \"Mill Ext\" extends \"Mill Base\" {{ {other} {set} }}"
+                ),
+                vec![EditableSetter::Unknown],
+            ),
+            (
+                format!(
+                    "codeunit 50103 \"Mill Scale\" {{ var Editable: Boolean; {} }}",
+                    go("this.Editable := true;")
+                ),
+                vec![],
+            ),
+            (
+                format!(
+                    "codeunit 50104 \"Mill Mail\" {{ var Sub: Record \"Mill Rec\"; {} }}",
+                    go("this.Sub.Editable := true;")
+                ),
+                vec![],
+            ),
+            // Each of these opens a page.
+            (
+                format!(
+                    "page 50105 \"Mill Card\" {{ {} }}",
+                    go("this.Editable(true);")
+                ),
+                vec![EditableSetter::CurrPage],
+            ),
+            (
+                format!(
+                    "codeunit 50106 \"Mill Run\" {{ {globals} {} }}",
+                    go("this.Sub.Editable := true;")
+                ),
+                mill_page,
+            ),
+            (
+                "pageextension 50109 \"Mill Inner\" extends \"Mill Base\" { procedure Go() var Sub: Record \"Mill Rec\"; begin this.Sub.Editable := true; end; }".to_string(),
+                vec![EditableSetter::Unknown],
+            ),
+            // A page variable that the lowerer doesn't read hides the global record: a request page's, a local in an
+            // `#if` within an `#if`, such a local of one arm of a split header, and a parameter of one arm (twice).
+            (
+                format!(
+                    "report 50107 \"Mill Asks\" {{ requestpage {{ {globals} trigger OnOpenPage() begin Sub.Editable := true; end; }} {record} }}"
+                ),
+                vec![EditableSetter::Unknown],
+            ),
+            (
+                format!(
+                    "codeunit 50108 \"Mill Nests\" {{ {record}\nprocedure Go()\nvar A: Integer;\n#if X\n#if Y\nSub: Page \"Mill Page\";\n#endif\n#endif\nbegin Sub.Editable := true; end; }}"
+                ),
+                vec![EditableSetter::Unknown],
+            ),
+            (
+                format!(
+                    "codeunit 50110 \"Mill Arms\" {{ {record}\n#if X\nprocedure Go()\nvar A: Integer;\n#else\nprocedure Go(B: Integer)\nvar A: Integer;\n#if Y\n#if Z\nSub: Page \"Mill Page\";\n#endif\n#endif\n#endif\nbegin Sub.Editable := true; end; }}"
+                ),
+                vec![EditableSetter::Unknown],
+            ),
+            (
+                format!(
+                    "codeunit 50113 \"Mill Splits\" {{ {record}\n#if X\nprocedure Go()\n#else\nprocedure Go(Sub: Page \"Mill Page\")\n#endif\nbegin Sub.Editable := true; end; }}"
+                ),
+                vec![EditableSetter::Unknown],
+            ),
+            (
+                format!(
+                    "codeunit 50111 \"Mill Params\" {{ {record}\nprocedure Go(\n#if X\nA: Integer\n#else\nSub: Page \"Mill Page\"\n#endif\n)\nbegin Sub.Editable := true; end; }}"
+                ),
+                vec![EditableSetter::Unknown],
+            ),
+            // A parse error among the locals.
+            (
+                format!(
+                    "codeunit 50114 \"Mill Typing\" {{ {record} procedure Go() var Sub: Page \"Mill Page\" oops; begin Sub.Editable := true; end; }}"
+                ),
+                vec![EditableSetter::Unknown],
+            ),
+            // A variable with another name doesn't matter.
+            (
+                "page 50112 \"Mill Others\" {\nprocedure Go()\nvar\n#if X\nOther: Page \"Mill Page\";\n#endif\nbegin CurrPage.Editable := true; end; }".to_string(),
+                vec![EditableSetter::CurrPage],
+            ),
+            // A variable of some builds: in the others the name is the page's own, or the base page's.
+            (
+                "page 50117 \"Mill Local\" {\nprocedure Go()\nvar\n#if X\nEditable: Boolean;\n#endif\nbegin Editable := true; end; }".to_string(),
+                vec![EditableSetter::Unknown],
+            ),
+            (
+                format!(
+                    "page 50118 \"Mill Global\" {{\nvar\n#if X\nEditable: Boolean;\n#endif\nA: Integer;\n{} }}",
+                    go("Editable := true;")
+                ),
+                vec![EditableSetter::Unknown],
+            ),
+            (
+                format!(
+                    "pageextension 50119 \"Mill Lends\" extends \"Mill Base\" {{\nvar\n#if X\nSub: Record \"Mill Rec\";\n#endif\nA: Integer;\n{set} }}"
+                ),
+                vec![EditableSetter::Unknown],
+            ),
+        ];
+        let mut wrong = String::new();
+        for (src, want) in rows {
+            let got = last(&src);
+            if got != want {
+                wrong.push_str(&format!("{got:?} (want {want:?}): {src}\n"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong}");
+    }
+
+    /// ENG-1279: a part that names another page in another build: the setter reaches both.
+    ///
+    /// DISCRIMINATION: take the first control of the name and the second page stays closed for certain.
+    #[test]
+    fn a_part_setter_reaches_the_page_of_every_build() {
+        let g = graph_of(
+            r#"page 50880 "PU New Lines" { SourceTable = "PU Rec"; Editable = false; }
+page 50881 "PU Old Lines" { SourceTable = "PU Rec"; Editable = false; }
+page 50882 "PU No Lines" { SourceTable = "PU Rec"; Editable = false; }
+page 50883 "PU Host"
+{
+    layout
+    {
+        area(Content)
+        {
+#if CLEAN
+            part(Lines; "PU New Lines") { }
+#else
+            part(Lines; "PU Old Lines") { }
+#endif
+        }
+    }
+    trigger OnOpenPage()
+    begin
+        CurrPage.Lines.Page.Editable := true;
+    end;
+}
+"#,
+        );
+        let certain = |name: &str| blocks_of(&g, name).certain != 0;
+        assert_eq!(
+            ["PU New Lines", "PU Old Lines", "PU No Lines"].map(certain),
+            [false, false, true]
+        );
     }
 
     /// ENG-1186: a setter in the body that a split header's objects share is each one's.
@@ -637,7 +1003,7 @@ pageextension 50101 "S Ext" extends "S Two"
             .find(|o| o.name.as_str() == name)
             .unwrap_or_else(|| panic!("no {name}"))
             .id;
-        page_ui_blocks(g).get(id).copied().unwrap_or_default()
+        (page_ui_blocks(g, false).get(id).copied()).unwrap_or_default()
     }
 
     /// The setters reach the pages they name, a page extension's `CurrPage`

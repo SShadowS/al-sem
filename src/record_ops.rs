@@ -76,7 +76,7 @@ pub fn this_key(name: &str) -> String {
 }
 
 /// Whether `e` is the `this` keyword (the object instance).
-fn is_this(ir: &al_syntax::ir::Ir, e: al_syntax::ir::ExprId) -> bool {
+pub fn is_this(ir: &al_syntax::ir::Ir, e: al_syntax::ir::ExprId) -> bool {
     matches!(&ir.expr(e).kind, al_syntax::ir::ExprKind::Identifier(t) if t.eq_ignore_ascii_case("this"))
 }
 

@@ -270,7 +270,7 @@ pub struct Ir {
     /// ENG-80 (spec §4.2 C): call expressions whose callee or arguments hold a
     /// build-varying `#if` node, or built from a split call statement. The lowerer
     /// reads one arm there, so the call's arity and argument kinds may differ in
-    /// another build. Pushed in expression order (sorted).
+    /// another build. Also the target of an assignment that holds such a node (ENG-1279). Sorted.
     tainted_calls: Vec<u32>,
     /// ENG-80 (spec §4.2 C): routine bodies (by block id) whose routine's declared
     /// locals, or whose object's globals, the lowerer did not collect in full (a
@@ -293,6 +293,7 @@ impl Ir {
 
     /// Whether call `e`'s callee or arguments vary by `#if` build (ENG-80): its
     /// arity and argument kinds prove nothing about which overload every build calls.
+    /// For an assignment's target: whether the assignment varies, so its value proves nothing.
     pub fn call_is_tainted(&self, e: ExprId) -> bool {
         self.tainted_calls.binary_search(&e.0).is_ok()
     }
@@ -416,6 +417,11 @@ impl Ir {
 
     pub fn iter_exprs(&self) -> impl Iterator<Item = &Expr> {
         self.exprs.iter()
+    }
+
+    /// As [`Self::iter_exprs`], each with its id.
+    pub fn iter_exprs_by_id(&self) -> impl Iterator<Item = (ExprId, &Expr)> {
+        (0..).map(ExprId).zip(&self.exprs)
     }
 
     pub fn iter_stmts(&self) -> impl Iterator<Item = &Stmt> {

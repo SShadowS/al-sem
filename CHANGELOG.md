@@ -367,6 +367,17 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Changed (ENG-1279: `impact` no longer follows a caller again over a way that is no better)
+
+- `impact` followed a caller again for every other way to it, also when a way at least as good had been followed before:
+  as certain, no further away, and through no page, rule or configuration that the other way does without. It leaves
+  such a way out now. A way over an event and one without are still both followed. The callers, the entries and their
+  counts stay as they were; only a search that stopped at its state budget may now finish and find more. The figures
+  about the search itself get smaller (`states`, `maxHops`, `perRootStates`, `unionStates`).
+- The fix for read-only pages (ENG-1279, below) makes the search longer. Asked for many routines at once, `impact` needs
+  about x0.95 of the instructions that it needed with that fix alone, so the two together cost no more than before
+  (one-shot command, IR cache off).
+
 ### Fixed (ENG-1370: a policy rule on `capability.via` saw only one way to an effect)
 
 - `capability.via` is the first step that a procedure takes towards an effect: `self` (it does it itself), `call`,
@@ -470,6 +481,29 @@ line says so where it was not asked, or where it answered right.
   `XmlElement.Create('a b')`, and where only the caller makes it certain: a procedure that truncates its `var` record may
   raise, also for a caller that always passes a temporary one.
 
+### Added (ENG-1365: `policy check` says how many procedures pass although alsem didn't see everything they run)
+
+- A procedure passes a rule when alsem finds nothing in it that the rule forbids. It also passed, with no remark, when it
+  calls something alsem can't look into, such as an interface that another app may implement. Now a line under the rule
+  says how many of the passed procedures that is, and the three most frequent reasons. Nothing else changes: the counts,
+  the findings and the exit code are the same.
+- To keep such procedures from passing, write `requireCoverage: complete` in the rule.
+- Where only the procedure's own body can break the rule (`facts: direct`, `capability.via: self`, or a rule with
+  `requires`), only gaps in that body count, such as an `#if` inside a statement: alsem reads one of its versions. A rule
+  with `requires` can't have `requireCoverage`, so the line doesn't advise it there.
+- The line counts procedures, and only for what alsem knows it didn't see. No line doesn't prove that it saw everything.
+  Two examples: with `--single-app`, the table triggers and subscribers of another app that has its source are left out and
+  not counted. Also without it, a trigger of another app's table isn't counted when only an XMLport import runs it. For a
+  rule about the own body, two gaps aren't counted either: code that a parse error in another object took away, and a call
+  that may be the platform's or a procedure's. For a rule with `requires` there is a third: a field written through a
+  `RecordRef`, or on a record whose table alsem can't tell.
+- In the JSON, a rule's entry in `ruleSummaries` has the new field `passedNotFullySeen`, only when there is something to
+  say: how many procedures, each reason with its count (one procedure can have several), and the names of the first 100.
+  `routinesNotListed` says how many names were left out. The SARIF output doesn't show such
+  passes, only the text and the JSON do: a warning for each rule would be noise. The JSON gives two reasons for a run that
+  alsem can't follow (`object-run-unresolved`, and `dynamic-dispatch` or `unresolved-call`). The text says only the
+  second, which tells why.
+
 ### Changed (ENG-1368: `policy check` says when a rule names a table or a field that it doesn't find)
 
 - A rule that names such a table (`write.table`, `capability.resource.table.name`) or field (`write.field`) matched
@@ -497,6 +531,32 @@ line says so where it was not asked, or where it answered right.
   `except: { write.field: '"Heat Now"' }` did nothing before; now it takes the writes to `Heat Now` out. And
   `not: { capability.resource.table.name: '"Kiln"' }` now leaves the table `Kiln` out. Under a `not` in `except` it is the
   other way round: a finding can come.
+
+### Fixed (ENG-1279: a read-only page that code opens with `CurrPage.Editable := true`)
+
+- `impact`, `tests` and `explain` left out a page with `Editable = false` as a way to insert, change or rename a record,
+  also where code makes the page editable with an assignment: `CurrPage.Editable := true`, or `P.Editable := x` on a page
+  variable. Only the call `CurrPage.Editable(true)` was read. Such a page is now named as one that may be read-only at
+  runtime, as with the call. In Microsoft's Base Application these are `Opportunity List`, `Time Sheet List` and
+  `Config. Packages`. A fourth, `Job Planning Archive Lines`, is opened the same way, but its table has no trigger that
+  it could reach. `prove ... callers-have-pending-writes` could say `no` for the same reason; it says `unknown` now.
+  3.1.0 has the fault too. `alsem graph` has the links of these pages too, marked as possible (`OverApprox`). In
+  Microsoft's Base Application that is 14 more links and none fewer. Its schema is unchanged.
+- Where one object declares a variable of the same name for two pages, only the first page counted as made editable. Both
+  do now, as do both pages of a part whose page an `#if` within the page's layout chooses. In an extension, a variable of
+  the base page counts too where another procedure uses its name for something else.
+- Where an `#if` changes the header of the procedure that sets `Editable`, or the variable that stands before it, the name
+  can mean something else in another build. Any page may be the one it opens then.
+- Where a file could not be read whole (a parse error, or an object header that `#if` cuts), the code that was lost may
+  open any page. `impact`, `tests` and `explain` could leave such a page out, in 3.1.0 too. Now one such file, also in a
+  dependency, is enough: none of them leaves out a page because of `Editable = false` alone. `explain` marks it
+  `(may be read-only at runtime)`, `impact` and `tests` give it as a candidate. `InsertAllowed`, `ModifyAllowed` and
+  `DeleteAllowed = false` still count.
+- **An answer can also become firmer.** `P.Editable(false)` counted as a call that may make the page editable. A plain
+  `false` no longer does, by call or by assignment. So a page with `Editable = false` that code only ever sets to `false`
+  goes from the lists of `impact`, `tests` and `explain`, and `callers-have-pending-writes` can say `no` where it said
+  `unknown`. A page that its own properties leave open stays open, whatever one caller sets. And `this.P.Editable(true)`
+  or `P[1].Editable(true)` counted for every page; now it counts for the page that `P` is declared with.
 
 ### Fixed (ENG-1344, ENG-1044: the editor kept an old call after an edit in another file)
 

@@ -436,6 +436,8 @@ pub struct ResolvedCalls {
     /// ENG-1026: the app declares dependencies, and this is a workspace-only build or one of them is not
     /// loaded. Set at attach; for "may a dependency call it" ask [`Self::misses_dependency_calls`].
     pub(crate) dependencies_left_out: bool,
+    /// ENG-1365: an app that ours needs is loaded, with source or from symbols only. Set at attach.
+    pub(crate) needed_app_loaded: bool,
     /// ENG-1201: each extension (its model id) whose base's name doesn't say one object, in words that
     /// name it, the objects it may extend and their apps. Set at attach. Read it through
     /// [`Self::shared_bases_text`].
@@ -582,6 +584,7 @@ pub(crate) struct CallsParts<'a> {
     pub surely_shown: &'a BTreeMap<String, Shown>,
     pub temporary_operations: &'a std::collections::BTreeSet<String>,
     pub dependencies_left_out: bool,
+    pub needed_app_loaded: bool,
     pub shared_bases: &'a std::collections::BTreeMap<String, String>,
 }
 
@@ -604,6 +607,7 @@ impl ResolvedCalls {
             surely_shown: Default::default(),
             temporary_operations: Default::default(),
             dependencies_left_out: false,
+            needed_app_loaded: false,
             shared_bases: Default::default(),
         }
     }
@@ -714,6 +718,7 @@ impl ResolvedCalls {
             surely_shown,
             temporary_operations,
             dependencies_left_out,
+            needed_app_loaded,
             shared_bases,
         } = self;
         // Mutable: its fields are filled after the split, which asks it `keeps`.
@@ -738,6 +743,7 @@ impl ResolvedCalls {
         cut.surely_shown = surely_shown;
         cut.temporary_operations = temporary_operations;
         cut.dependencies_left_out = dependencies_left_out;
+        cut.needed_app_loaded = needed_app_loaded;
         cut.shared_bases = shared_bases;
         (cut, dependency)
     }
@@ -758,6 +764,7 @@ impl ResolvedCalls {
             surely_shown,
             temporary_operations,
             dependencies_left_out,
+            needed_app_loaded,
             shared_bases,
         } = self;
         CallsParts {
@@ -774,6 +781,7 @@ impl ResolvedCalls {
             surely_shown,
             temporary_operations,
             dependencies_left_out: *dependencies_left_out,
+            needed_app_loaded: *needed_app_loaded,
             shared_bases,
         }
     }
